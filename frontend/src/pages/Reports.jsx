@@ -309,6 +309,7 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
                 bulkError={bulkError}
                 courses={courses}
                 activeCourseId={activeCourseId}
+                onReplicated={fetchReports}
               />
             ) : (
               <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>

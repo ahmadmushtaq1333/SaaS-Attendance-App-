@@ -63,10 +63,15 @@ class CourseReportView(APIView):
         # Sessions for this course
         sessions = list(AttendanceSession.objects.filter(
             course=course
-        ).order_by("start_time").only("id", "start_time", "course_id"))
+        ).order_by("start_time").only("id", "start_time", "course_id", "is_replicated"))
         total_sessions = len(sessions)
         session_list = [
-            {"id": s.id, "session_number": i + 1, "start_time": s.start_time}
+            {
+                "id": s.id,
+                "session_number": i + 1,
+                "start_time": s.start_time,
+                "is_replicated": s.is_replicated,
+            }
             for i, s in enumerate(sessions)
         ]
 

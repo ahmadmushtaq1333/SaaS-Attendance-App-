@@ -44,14 +44,14 @@ export default function Dashboard({ user, onViewReports }) {
       if (res.data) {
         setRecentSessions(res.data.slice(0, 5));
         if (res.data.length > 0) {
-          const latest = res.data[0];
-          // Check if session is active via backend is_active or local expiry check
-          const isLatestActive = latest.is_active ?? (latest.expiry_time && parseUTCDate(latest.expiry_time) > new Date());
-          if (isLatestActive) {
-            const expiryDate = parseUTCDate(latest.expiry_time);
+          const activeCandidate = res.data.find((s) =>
+            s.is_active ?? (!s.is_replicated && s.expiry_time && parseUTCDate(s.expiry_time) > new Date())
+          );
+          if (activeCandidate) {
+            const expiryDate = parseUTCDate(activeCandidate.expiry_time);
             const sessionDiff = Math.floor((expiryDate - new Date()) / 1000);
             if (sessionDiff > 2) {
-              setActiveSession(latest);
+              setActiveSession(activeCandidate);
               setSessionTimeLeft(sessionDiff);
             }
           }
@@ -427,15 +427,21 @@ export default function Dashboard({ user, onViewReports }) {
                 </button>
                 <button onClick={stopSession} className="btn-danger" style={{ gap: 6 }}>End Session</button>
                 
-                {/* Replicate Attendance Button (only renders if linked courses exist) */}
-                <ReplicateAttendanceButton
-                  sourceSessionId={activeSession.id}
-                  linkedCourses={courses.find(c => c.id === activeSession.course)?.linked_courses || []}
-                  onSuccess={(result) => {
-                    alert(`✅ Successfully replicated ${result.records_cloned} attendance records to ${result.target_course_name}.`);
-                    fetchRecentSessions();
-                  }}
-                />
+                {/* Replicate Attendance Button (supports same-course and linked courses) */}
+                {(() => {
+                  const liveCourse = courses.find(c => c.id === activeSession.course);
+                  return (
+                    <ReplicateAttendanceButton
+                      sourceSessionId={activeSession.id}
+                      sourceCourse={liveCourse ? { id: liveCourse.id, name: liveCourse.name } : { id: activeSession.course, name: activeSession.course_name || "Current Course" }}
+                      sourceStartTime={activeSession.start_time}
+                      linkedCourses={liveCourse?.linked_courses || []}
+                      onSuccess={() => {
+                        fetchRecentSessions();
+                      }}
+                    />
+                  );
+                })()}
               </div>
 
               {sessionReport?.students?.length > 0 && (
@@ -580,25 +586,35 @@ export default function Dashboard({ user, onViewReports }) {
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {recentSessions.map(s => {
-              const isPast = parseUTCDate(s.expiry_time) < new Date();
+              const isPast = s.is_replicated || s.is_active === false || parseUTCDate(s.expiry_time) < new Date();
               const sessionCourse = courses.find(c => c.id === s.course);
               const linkedCourses = sessionCourse?.linked_courses || [];
+              const sourceCourseStub = sessionCourse
+                ? { id: sessionCourse.id, name: sessionCourse.name }
+                : (s.course ? { id: s.course, name: s.course_name || "Current Course" } : null);
               return (
                 <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", background: "rgba(255,255,255,0.03)", borderRadius: 10, border: "1px solid rgba(255,255,255,0.06)", flexWrap: "wrap", gap: 8 }}>
                   <div>
-                    <div style={{ fontWeight: 600, fontSize: 14 }}>Session {s.session_number ?? s.id}</div>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>
+                      {s.course_name ? `${s.course_name} · ` : ""}Session {s.session_number ?? s.id}
+                    </div>
                     <div className="text-meta">{formatLocalDate(s.start_time)}</div>
                     {s.present_count !== undefined && (
                       <div style={{ fontSize: 12, color: "var(--emerald)", marginTop: 2 }}>{s.present_count} students present</div>
                     )}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span className={`badge ${isPast ? "badge-defaulter" : "badge-good"}`}>{isPast ? "Ended" : "Active"}</span>
+                    {s.is_replicated ? (
+                      <span className="badge badge-warning">Replicated</span>
+                    ) : (
+                      <span className={`badge ${isPast ? "badge-defaulter" : "badge-good"}`}>{isPast ? "Ended" : "Active"}</span>
+                    )}
                     <ReplicateAttendanceButton
                       sourceSessionId={s.id}
+                      sourceCourse={sourceCourseStub}
+                      sourceStartTime={s.start_time}
                       linkedCourses={linkedCourses}
-                      onSuccess={(result) => {
-                        alert(`Replicated ${result.records_cloned} records to ${result.target_course_name}.`);
+                      onSuccess={() => {
                         fetchRecentSessions();
                       }}
                     />

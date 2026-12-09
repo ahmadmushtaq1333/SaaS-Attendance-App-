@@ -29,10 +29,14 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
         )
 
     def get_is_active(self, obj):
+        if obj.is_replicated:
+            return False
         from django.utils import timezone
         return bool(obj.expiry_time and obj.expiry_time > timezone.now())
 
     def get_token_uuid(self, obj):
+        if obj.is_replicated:
+            return None
         from django.utils import timezone
         if obj.expiry_time and obj.expiry_time <= timezone.now():
             return None
@@ -54,6 +58,8 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
         return obj.records.count()
 
     def get_qr_code(self, obj):
+        if obj.is_replicated:
+            return None
         from django.utils import timezone
         # Do not generate heavy QR images or new DB tokens for expired sessions
         if obj.expiry_time and obj.expiry_time <= timezone.now():

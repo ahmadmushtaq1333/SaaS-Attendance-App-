@@ -81,8 +81,8 @@ export default function SessionsPanel() {
     } catch (err) { setError(err.response?.data?.error || "Error resetting session"); }
   };
 
-  const activeSessions = sessions.filter(s => parseUTCDate(s.expiry_time) >= new Date() && s.status !== "Expired");
-  const expiredSessions = sessions.filter(s => parseUTCDate(s.expiry_time) < new Date() || s.status === "Expired");
+  const activeSessions = sessions.filter(s => !s.is_replicated && parseUTCDate(s.expiry_time) >= new Date() && s.status !== "Expired");
+  const expiredSessions = sessions.filter(s => s.is_replicated || parseUTCDate(s.expiry_time) < new Date() || s.status === "Expired");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>

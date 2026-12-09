@@ -1,11 +1,12 @@
 import uuid
 from django.db import models
 from django.conf import settings
+from django.utils import timezone
 from apps.courses.models import Course
 
 class AttendanceSession(models.Model):
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name="sessions")
-    start_time = models.DateTimeField(auto_now_add=True, db_index=True)
+    start_time = models.DateTimeField(default=timezone.now, db_index=True)
     expiry_time = models.DateTimeField(db_index=True)
     # Replication audit fields
     is_replicated = models.BooleanField(default=False)

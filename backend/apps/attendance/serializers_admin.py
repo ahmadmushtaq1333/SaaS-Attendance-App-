@@ -7,8 +7,8 @@ class SessionAdminSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AttendanceSession
-        fields = ("id", "course", "course_name", "session_number", "start_time", "expiry_time")
-        read_only_fields = ("id", "course_name", "session_number", "start_time")
+        fields = ("id", "course", "course_name", "session_number", "start_time", "expiry_time", "is_replicated", "replicated_from")
+        read_only_fields = ("id", "course_name", "session_number", "start_time", "is_replicated", "replicated_from")
 
     def get_session_number(self, obj):
         return AttendanceSession.objects.filter(

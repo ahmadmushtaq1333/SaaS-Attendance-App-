@@ -79,14 +79,14 @@ class AttendanceSessionQRView(APIView):
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
         
         now = timezone.now()
-        if session.expiry_time and session.expiry_time <= now:
+        if session.is_replicated or (session.expiry_time and session.expiry_time <= now):
             return Response({
                 "id": session.id,
                 "token_uuid": None,
                 "qr_code": None,
                 "token_expires_at": None,
                 "session_expired": True,
-                "expiry_time": session.expiry_time.isoformat(),
+                "expiry_time": session.expiry_time.isoformat() if session.expiry_time else None,
             })
 
         from .qr_service import get_or_create_active_token, generate_qr_data_uri

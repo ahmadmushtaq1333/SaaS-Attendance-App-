@@ -66,6 +66,11 @@
    - Graceful detection of Redis in production environments (Railway); dynamically falls back to `InMemoryChannelLayer` when external Redis is unlinked, eliminating Sentry ConnectionError (Error 111 on 127.0.0.1:6379).
    - Eager in-process task execution for Celery fallback to guarantee bulk email warning dispatches without background worker dependency.
    - Protected ASGI consumer group operations to prevent live WebSocket feed crashes during network hiccups.
+7. **Attendance Replication Overhaul:**
+   - Enabled direct same-course replication (`Theory -> Theory`) alongside bidirectional `CourseLink` replication (`Theory <-> Lab`).
+   - Replicated sessions are always persisted as completed (`is_replicated=True`, `expiry_time < now`) and guarded in serializers/QR views so they never launch in the Live QR panel.
+   - Added teacher-controlled conflict resolution (`ask`, `create_new`, `merge`, `replace`) with `Asia/Karachi`-aware same-day lookup (excluding `source_session`) and custom target date/time scheduling (`0005_alter_attendancesession_start_time.py`).
+   - Updated `ReplicateAttendanceButton.jsx`, `SessionOverridePanel.jsx`, `Reports.jsx`, `Dashboard.jsx`, and `SessionsPanel.jsx` with accessible modal controls, date/time presets, conflict resolution cards, and automatic UI refresh.
 
 ---
 

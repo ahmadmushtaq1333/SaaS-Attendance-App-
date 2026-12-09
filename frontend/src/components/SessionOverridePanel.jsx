@@ -16,6 +16,7 @@ export default function SessionOverridePanel({
   // New optional props for replication
   courses,
   activeCourseId,
+  onReplicated,
 }) {
   const [selectedStudentIds, setSelectedStudentIds] = useState(new Set());
 
@@ -111,12 +112,19 @@ export default function SessionOverridePanel({
           </div>
 
           {/* Replicate button for past sessions */}
-          <div style={{ marginLeft: 'auto' }}>
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
+            {selectedSession.is_replicated && (
+              <span className="badge badge-warning" style={{ fontSize: 11, padding: '4px 10px' }}>
+                Replicated
+              </span>
+            )}
             <ReplicateAttendanceButton
               sourceSessionId={selectedSessionId}
+              sourceCourse={activeCourse ? { id: activeCourse.id, name: activeCourse.name } : null}
+              sourceStartTime={selectedSession?.start_time}
               linkedCourses={linkedCourses}
-              onSuccess={(result) => {
-                alert(`Replicated ${result.records_cloned} records to ${result.target_course_name}.`);
+              onSuccess={() => {
+                onReplicated?.();
               }}
             />
           </div>
