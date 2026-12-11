@@ -22,20 +22,20 @@ body {
   --bg-mid:         #091225;
   --bg-surface:     #0C1A35;
 
-  /* Glass Layers — slightly bluer tint */
-  --glass-a:        rgba(148, 187, 255, 0.08);
-  --glass-b:        rgba(148, 187, 255, 0.05);
-  --glass-c:        rgba(148, 187, 255, 0.03);
-  --glass-border:   rgba(148, 187, 255, 0.14);
-  --glass-inner:    rgba(148, 187, 255, 0.07);
-  --glass-blur-a:   28px;
-  --glass-blur-b:   20px;
-  --glass-blur-c:   14px;
+  /* Glass Layers — crisp high-contrast dark surfaces matching Admin Console */
+  --glass-a:        rgba(15, 27, 54, 0.86);
+  --glass-b:        rgba(14, 25, 50, 0.80);
+  --glass-c:        rgba(19, 34, 66, 0.72);
+  --glass-border:   rgba(148, 187, 255, 0.20);
+  --glass-inner:    rgba(148, 187, 255, 0.12);
+  --glass-blur-a:   14px;
+  --glass-blur-b:   12px;
+  --glass-blur-c:   8px;
 
-  /* Text */
-  --text-primary:   #EEF2FF;
-  --text-secondary: rgba(199, 213, 255, 0.72);
-  --text-muted:     rgba(148, 163, 220, 0.50);
+  /* Text — razor-sharp WCAG AA/AAA contrast */
+  --text-primary:   #F8FAFC;
+  --text-secondary: rgba(226, 232, 240, 0.88);
+  --text-muted:     rgba(176, 194, 228, 0.76);
 
   /* Primary accent — electric sapphire (replaces emerald) */
   --emerald:        #4F8EF7;
@@ -56,6 +56,20 @@ body {
   --danger:         #F87171;
   --danger-glow:    rgba(248, 113, 113, 0.20);
 
+  /* Risk Tiers (WCAG AA contrast on dark glass) */
+  --tier-critical:        #FCA5A5;
+  --tier-critical-bg:     rgba(239, 68, 68, 0.14);
+  --tier-critical-border: rgba(248, 113, 113, 0.34);
+  --tier-severe:          #FDBA74;
+  --tier-severe-bg:       rgba(249, 115, 22, 0.14);
+  --tier-severe-border:   rgba(251, 146, 60, 0.34);
+  --tier-warning:         #FCD34D;
+  --tier-warning-bg:      rgba(245, 158, 11, 0.13);
+  --tier-warning-border:  rgba(251, 191, 36, 0.32);
+  --tier-safe:            #6EE7B7;
+  --tier-safe-bg:         rgba(16, 185, 129, 0.14);
+  --tier-safe-border:     rgba(52, 211, 153, 0.32);
+
   /* Transitions */
   --t-fast:  150ms cubic-bezier(0.4, 0, 0.2, 1);
   --t-med:   250ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -73,15 +87,15 @@ body {
   --bg-mid:         #EBF2FF;
   --bg-surface:     #FFFFFF;
 
-  --glass-a:        rgba(255, 255, 255, 0.78);
-  --glass-b:        rgba(255, 255, 255, 0.68);
-  --glass-c:        rgba(255, 255, 255, 0.56);
-  --glass-border:   rgba(148, 179, 240, 0.28);
-  --glass-inner:    rgba(255, 255, 255, 0.75);
+  --glass-a:        rgba(255, 255, 255, 0.94);
+  --glass-b:        rgba(255, 255, 255, 0.90);
+  --glass-c:        rgba(248, 250, 255, 0.92);
+  --glass-border:   rgba(186, 207, 242, 0.88);
+  --glass-inner:    rgba(203, 219, 244, 0.65);
 
   --text-primary:   #0F172A;
-  --text-secondary: #334155;
-  --text-muted:     #64748B;
+  --text-secondary: #1E293B;
+  --text-muted:     #475569;
 
   --emerald:        #2563EB;
   --emerald-glow:   rgba(37, 99, 235, 0.22);
@@ -94,6 +108,20 @@ body {
   --warning-glow:   rgba(217, 119, 6, 0.20);
   --danger:         #DC2626;
   --danger-glow:    rgba(220, 38, 38, 0.20);
+
+  /* Risk Tiers (WCAG AA contrast on light glass) */
+  --tier-critical:        #B91C1C;
+  --tier-critical-bg:     rgba(220, 38, 38, 0.10);
+  --tier-critical-border: rgba(220, 38, 38, 0.28);
+  --tier-severe:          #C2410C;
+  --tier-severe-bg:       rgba(234, 88, 12, 0.10);
+  --tier-severe-border:   rgba(234, 88, 12, 0.28);
+  --tier-warning:         #A16207;
+  --tier-warning-bg:      rgba(217, 119, 6, 0.10);
+  --tier-warning-border:  rgba(217, 119, 6, 0.28);
+  --tier-safe:            #047857;
+  --tier-safe-bg:         rgba(5, 150, 105, 0.10);
+  --tier-safe-border:     rgba(5, 150, 105, 0.28);
 }
 
 :root.light-mode .app-bg {
@@ -105,59 +133,59 @@ body {
 
 :root.light-mode .blob {
   display: block !important;
-  opacity: 0.70 !important;
+  opacity: 0.36 !important;
   filter: blur(55px) !important;
 }
 
 :root.light-mode .blob-1 {
   width: 540px; height: 540px;
-  background: radial-gradient(circle, rgba(59, 130, 246, 0.30) 0%, rgba(37, 99, 235, 0.06) 60%, transparent 75%) !important;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.28) 0%, rgba(37, 99, 235, 0.06) 60%, transparent 75%) !important;
 }
 
 :root.light-mode .blob-2 {
   width: 480px; height: 480px;
-  background: radial-gradient(circle, rgba(129, 140, 248, 0.28) 0%, rgba(79, 70, 229, 0.06) 60%, transparent 75%) !important;
+  background: radial-gradient(circle, rgba(129, 140, 248, 0.24) 0%, rgba(79, 70, 229, 0.05) 60%, transparent 75%) !important;
 }
 
 :root.light-mode .blob-3 {
   width: 420px; height: 420px;
-  background: radial-gradient(circle, rgba(167, 139, 250, 0.26) 0%, rgba(124, 58, 237, 0.06) 60%, transparent 75%) !important;
+  background: radial-gradient(circle, rgba(167, 139, 250, 0.22) 0%, rgba(124, 58, 237, 0.05) 60%, transparent 75%) !important;
 }
 
 :root.light-mode .glass-a {
-  background: rgba(255, 255, 255, 0.82) !important;
-  backdrop-filter: blur(20px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.95) !important;
-  box-shadow: 0 20px 40px -15px rgba(11, 19, 64, 0.07),
-              0 1px 3px rgba(11, 19, 64, 0.03),
-              inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  border: 1px solid rgba(191, 211, 244, 0.92) !important;
+  box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.08),
+              0 1px 2px rgba(15, 23, 42, 0.05),
+              inset 0 1px 0 #FFFFFF !important;
 }
 
 :root.light-mode .glass-b {
-  background: rgba(255, 255, 255, 0.70) !important;
-  backdrop-filter: blur(14px) saturate(160%) !important;
-  -webkit-backdrop-filter: blur(14px) saturate(160%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.88) !important;
-  box-shadow: 0 12px 28px -10px rgba(11, 19, 64, 0.06),
-              0 1px 2px rgba(11, 19, 64, 0.02),
-              inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+  background: rgba(255, 255, 255, 0.90) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  border: 1px solid rgba(191, 211, 244, 0.88) !important;
+  box-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.07),
+              0 1px 2px rgba(15, 23, 42, 0.04),
+              inset 0 1px 0 #FFFFFF !important;
 }
 
 :root.light-mode .glass-c {
-  background: rgba(255, 255, 255, 0.55) !important;
-  backdrop-filter: blur(10px) !important;
-  -webkit-backdrop-filter: blur(10px) !important;
-  border: 1px solid rgba(255, 255, 255, 0.78) !important;
-  box-shadow: 0 4px 14px -4px rgba(11, 19, 64, 0.04) !important;
+  background: rgba(248, 250, 255, 0.94) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(203, 219, 244, 0.92) !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04) !important;
 }
 
 :root.light-mode .glass-nav {
-  background: rgba(255, 255, 255, 0.85) !important;
-  backdrop-filter: blur(24px) saturate(200%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(200%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.95) !important;
-  box-shadow: 0 16px 36px -12px rgba(11, 19, 64, 0.08), inset 0 1px 0 #FFFFFF !important;
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+  border: 1px solid rgba(191, 211, 244, 0.92) !important;
+  box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 #FFFFFF !important;
 }
 
 :root.light-mode .form-input {
@@ -194,13 +222,16 @@ body {
 
 
 html, body {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 15px;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   background: var(--bg-deep);
   color: var(--text-primary);
   min-height: 100vh;
   overflow-x: hidden;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 
 #root {
@@ -297,11 +328,9 @@ html, body {
 
 .glass-c {
   background: var(--glass-c);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255,255,255,0.10);
+  border: 1px solid var(--glass-border);
   border-radius: var(--r-sm);
-  box-shadow: 0 1px 10px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.05);
+  box-shadow: 0 1px 6px rgba(0,0,0,0.12);
 }
 
 /* Alias for legacy .card usage */
@@ -370,21 +399,37 @@ html, body {
   align-items: center;
   gap: 4px;
   flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   justify-content: center;
+}
+.nav-links::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-link {
   position: relative;
-  padding: 7px 14px;
-  font-size: 14px;
+  padding: 7px 11px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
   background: none;
   border: none;
   border-radius: 8px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   transition: color var(--t-fast), background var(--t-fast);
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1180px) {
+  .nav-links {
+    justify-content: flex-start;
+  }
 }
 
 .nav-link:hover {
@@ -1560,7 +1605,7 @@ details.acc-panel .acc-panel-body {
    PRODUCTION UI SYSTEM — TRANSITIONS, SKELETONS, RAIL & KNOB
    ============================================================ */
 
-/* ── Smooth Fade-In / Fade-Out Enter & Exit Animations ── */
+/* ── Smooth Fade-In / Fade-Out Enter & Exit Animations (Pure opacity — preserves crisp ClearType text) ── */
 @keyframes uiFadeIn {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -1618,8 +1663,8 @@ details.acc-panel .acc-panel-body {
   to   { opacity: 0; transform: translate3d(-10px, -50%, 0) scale(0.94); }
 }
 
-.ui-fade-in     { animation: uiFadeIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-.ui-fade-out    { animation: uiFadeOut 150ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ui-fade-in     { animation: uiFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ui-fade-out    { animation: uiFadeOut 135ms cubic-bezier(0.4, 0, 1, 1) forwards; }
 .ui-backdrop-in { animation: uiBackdropIn 240ms ease forwards; }
 .ui-backdrop-out{ animation: uiBackdropOut 185ms ease forwards; }
 .ui-modal-in    { animation: uiModalIn 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
@@ -2117,4 +2162,112 @@ textarea:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ============================================================
+   TEACHER CONSOLE — RESPONSIVE GRIDS, TOUCH TARGETS & PRINT
+   ============================================================ */
+:root.light-mode .mobile-nav-bar {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 -4px 20px rgba(15, 23, 42, 0.08);
+}
+
+.live-split-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.teacher-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.teacher-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.rollcall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.teacher-touch-btn {
+  min-height: 40px;
+}
+
+.scan-feed-enter {
+  animation: uiFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (max-width: 960px) {
+  .live-split-grid {
+    grid-template-columns: 1fr;
+  }
+  .teacher-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .teacher-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .teacher-touch-btn {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 400px) {
+  .teacher-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Print / Save-as-PDF institutional attendance sheet */
+.print-only-sheet {
+  display: none;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .app-bg,
+  .glass-nav,
+  .mobile-nav-bar,
+  .no-print {
+    display: none !important;
+  }
+  .page-main {
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+  .print-only-sheet {
+    display: block !important;
+    color: #0f172a !important;
+  }
+  .print-only-sheet table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+  .print-only-sheet th,
+  .print-only-sheet td {
+    border: 1px solid #cbd5e1;
+    padding: 5px 7px;
+    text-align: left;
+  }
+  .print-only-sheet th {
+    background: #f1f5f9 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
 

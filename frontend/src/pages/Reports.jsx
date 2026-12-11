@@ -1,122 +1,206 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import API from "../services/api";
-import { ArrowLeft, AlertTriangle, FileSpreadsheet, Sliders, Users } from "lucide-react";
-import { exportAttendanceExcel } from "../utils/exportExcel";
+import {
+  ArrowLeft, AlertTriangle, FileSpreadsheet, Sliders, Users, TrendingUp,
+  Search, ArrowUpDown, ChevronRight, RefreshCw
+} from "lucide-react";
 import SessionOverridePanel from "../components/SessionOverridePanel";
-import DashboardActionCard from "../components/DashboardActionCard";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import { SkeletonPage } from "../components/ui/Skeleton";
+import { FadeSwitch } from "../components/ui/AnimatedPresence";
 import { useToast } from "../components/ui/ToastProvider";
+import TierBadge from "../components/teacher/TierBadge";
+import AttendanceTrendsPanel from "../components/teacher/AttendanceTrendsPanel";
+import ExportModal from "../components/teacher/ExportModal";
+import StudentDrawer from "../components/teacher/StudentDrawer";
+import { compareStudentsByRegNo, getStudentDisplayName, getStudentRegNo } from "../utils/studentSort";
+import { getTierForPercentage, RISK_TIERS } from "../constants/riskTiers";
+import { formatLocalDate } from "../utils/date";
+import { teacherCache } from "../utils/teacherCache";
 
-export default function Reports({ courseId: initialCourseId, onBack }) {
+export default function Reports({
+  user = null,
+  courseId: initialCourseId,
+  initialReportView = "summary",
+  initialSessionId = null,
+  onRouteSync = null,
+  onOpenStudent = null,
+  onBack,
+}) {
   const toast = useToast();
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingSession, setDeletingSession] = useState(false);
-  const [courses, setCourses] = useState([]);
-  const [activeCourseId, setActiveCourseId] = useState(initialCourseId || "");
-  const [report, setReport] = useState(null);
-  const [sessions, setSessions] = useState([]);
-  const [selectedSessionId, setSelectedSessionId] = useState("");
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const [courses, setCourses] = useState(() => teacherCache.courses || []);
+  const [activeCourseId, setActiveCourseId] = useState(() => {
+    if (initialCourseId) return String(initialCourseId);
+    if (teacherCache.courses?.length > 0) return String(teacherCache.courses[0].id);
+    return "";
+  });
+  const initialCacheKey = `${activeCourseId}||`;
+  const initialCachedReport = activeCourseId ? teacherCache.reports.get(initialCacheKey) || null : null;
+
+  const [report, setReport] = useState(initialCachedReport);
+  const [sessions, setSessions] = useState(() => initialCachedReport?.session_list || []);
+  const [selectedSessionId, setSelectedSessionId] = useState(() => {
+    if (initialSessionId) return Number(initialSessionId);
+    const list = initialCachedReport?.session_list || [];
+    return list.length > 0 ? list[list.length - 1].id : "";
+  });
   const [sessionAttendance, setSessionAttendance] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCachedReport);
   const [error, setError] = useState("");
-  const [activeReportView, setActiveReportView] = useState("grid");
+  const [activeReportView, setActiveReportView] = useState(initialReportView || "summary");
+
+  // Date range filter (F8)
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  // Summary roster search/filter/sort
+  const [studentSearch, setStudentSearch] = useState("");
+  const [tierFilter, setTierFilter] = useState("ALL");
+  const [sortBy, setSortBy] = useState("reg"); // "reg" | "pct_asc" | "pct_desc" | "name"
+
+  // Standalone StudentDrawer fallback if Reports is rendered without TeacherConsole's drawer handler
+  const [localDrawer, setLocalDrawer] = useState({ open: false, studentId: null });
+
+  // Only sync external route courseId changes (never bounce back internal dropdown changes)
+  useEffect(() => {
+    if (initialCourseId) {
+      setActiveCourseId(String(initialCourseId));
+    }
+  }, [initialCourseId]);
 
   useEffect(() => {
+    if (initialReportView) {
+      setActiveReportView(initialReportView);
+    }
+  }, [initialReportView]);
+
+  useEffect(() => {
+    if (initialSessionId) {
+      setSelectedSessionId(Number(initialSessionId));
+    }
+  }, [initialSessionId]);
+
+  useEffect(() => {
+    const fetchTeacherCourses = async () => {
+      try {
+        const res = await API.get("/auth/courses/");
+        const list = res.data || [];
+        teacherCache.courses = list;
+        setCourses(list);
+        setActiveCourseId((prev) => prev || (list.length > 0 ? String(list[0].id) : ""));
+      } catch {
+        /* handled by report error if needed */
+      }
+    };
     fetchTeacherCourses();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const fetchTeacherCourses = async () => {
-    try {
-      const res = await API.get("/auth/courses/");
-      setCourses(res.data);
-      if (!activeCourseId && res.data.length > 0) {
-        setActiveCourseId(res.data[0].id);
+  const fetchReports = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!activeCourseId) {
+        setLoading(false);
+        return;
       }
-    } catch {
-      console.error("Failed to fetch courses list");
-    }
-  };
-
-  const fetchReports = async () => {
-    if (!activeCourseId) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true); setError("");
-    try {
-      const res = await API.get(`/reports/course/${activeCourseId}/`);
-      setReport(res.data);
-      const courseSessions = res.data.session_list || [];
-      setSessions(courseSessions);
-      if (courseSessions.length > 0) {
-        setSelectedSessionId(prev => {
-          const exists = courseSessions.find(s => s.id === prev);
-          return exists ? prev : courseSessions[courseSessions.length - 1].id;
-        });
-      } else {
-        setSelectedSessionId("");
+      const cacheKey = `${activeCourseId}|${dateFrom}|${dateTo}`;
+      const cached = teacherCache.reports.get(cacheKey);
+      if (cached && !silent) {
+        setReport(cached);
+        setSessions(cached.session_list || []);
+        setLoading(false);
+      } else if (!silent) {
+        setLoading(true);
+        setError("");
       }
-    } catch (err) {
-      const msg = err.response?.data?.error || "Failed to fetch report. Check your connection or permissions.";
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  };
+      try {
+        const params = new URLSearchParams();
+        if (dateFrom) params.set("date_from", dateFrom);
+        if (dateTo) params.set("date_to", dateTo);
+        const qs = params.toString() ? `?${params.toString()}` : "";
 
-  const fetchSessionAttendance = () => {
+        const res = await API.get(`/reports/course/${activeCourseId}/${qs}`);
+        teacherCache.reports.set(cacheKey, res.data);
+        setReport(res.data);
+        const courseSessions = res.data.session_list || [];
+        setSessions(courseSessions);
+        if (courseSessions.length > 0) {
+          setSelectedSessionId((prev) => {
+            const exists = courseSessions.find((s) => s.id === Number(prev));
+            return exists ? Number(prev) : courseSessions[courseSessions.length - 1].id;
+          });
+        } else {
+          setSelectedSessionId("");
+        }
+      } catch (err) {
+        if (!silent && !cached) {
+          setError(err.response?.data?.error || "Failed to fetch report. Check your connection or permissions.");
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [activeCourseId, dateFrom, dateTo]
+  );
+
+  useEffect(() => {
+    fetchReports();
+  }, [fetchReports]);
+
+  useEffect(() => {
     if (!selectedSessionId || !report) return;
-    // Backend returns string keys — coerce to string for lookup
     const key = String(selectedSessionId);
-    const list = report.students.map(s => ({
+    const list = (report.students || []).map((s) => ({
       ...s,
-      isPresent: s.sessions && s.sessions[key] === true,
+      isPresent: Boolean(s.sessions && s.sessions[key] === true),
     }));
     setSessionAttendance(list);
-  };
-
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { fetchReports(); }, [activeCourseId]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { fetchSessionAttendance(); }, [selectedSessionId, report]);
+  }, [selectedSessionId, report]);
 
   const [bulkLoading, setBulkLoading] = useState(false);
   const [bulkError, setBulkError] = useState("");
 
+  // Fix B5: Silent background refresh so SessionOverridePanel never flickers or loses selection
   const toggleAttendance = async (studentId, currentStatus) => {
     if (!selectedSessionId) return;
+    const prev = sessionAttendance;
+    setSessionAttendance((list) =>
+      list.map((s) => (s.id === studentId ? { ...s, isPresent: !currentStatus } : s))
+    );
     try {
       await API.post("/attendance/override/", {
-        student_id: studentId, session_id: selectedSessionId,
+        student_id: studentId,
+        session_id: selectedSessionId,
         action: currentStatus ? "absent" : "present",
       });
-      setSessionAttendance(prev => prev.map(s => s.id === studentId ? { ...s, isPresent: !currentStatus } : s));
-      fetchReports();
-    } catch { toast.error("Failed to override attendance status."); }
+      await fetchReports({ silent: true });
+    } catch {
+      setSessionAttendance(prev);
+      toast.error("Failed to override attendance status.");
+    }
   };
 
   const handleBulkOverride = async (studentIds, action) => {
     if (!selectedSessionId) return;
     setBulkLoading(true);
     setBulkError("");
-    
-    // Optimistic UI update
+
     const previousAttendance = [...sessionAttendance];
-    setSessionAttendance(prev => prev.map(s => 
-      studentIds.includes(s.id) ? { ...s, isPresent: action === 'present' } : s
-    ));
+    setSessionAttendance((prev) =>
+      prev.map((s) => (studentIds.includes(s.id) ? { ...s, isPresent: action === "present" } : s))
+    );
 
     try {
       await API.post("/attendance/override/", {
-        student_ids: studentIds, // New array-based backend param
+        student_ids: studentIds,
         session_id: selectedSessionId,
-        action: action,
+        action,
       });
-      fetchReports();
+      await fetchReports({ silent: true });
+      toast.success(`Updated ${studentIds.length} student(s).`);
     } catch (err) {
-      // Revert optimistic update on failure
       setSessionAttendance(previousAttendance);
       setBulkError(err.response?.data?.error || "Bulk override failed. Please try again.");
     } finally {
@@ -124,20 +208,29 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
     }
   };
 
-  const deleteSession = () => {
-    if (!selectedSessionId) return;
-    setConfirmDeleteOpen(true);
+  const handleUndoDelete = async (deletedId) => {
+    try {
+      await API.post(`/sessions/${deletedId}/restore/`);
+      toast.success("Session restored.");
+      await fetchReports({ silent: true });
+    } catch {
+      toast.error("Failed to restore session.");
+    }
   };
 
   const confirmDeleteSession = async () => {
     if (!selectedSessionId) return;
     setDeletingSession(true);
+    const idToDelete = selectedSessionId;
     try {
-      await API.delete(`/sessions/${selectedSessionId}/`);
-      toast.success("Session deleted.");
+      await API.delete(`/sessions/${idToDelete}/`);
       setConfirmDeleteOpen(false);
       setSelectedSessionId("");
-      fetchReports();
+      await fetchReports({ silent: true });
+      toast.info("Session moved to trash.", 10000, {
+        label: "Undo",
+        onClick: () => handleUndoDelete(idToDelete),
+      });
     } catch {
       toast.error("Failed to delete session.");
     } finally {
@@ -145,43 +238,61 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
     }
   };
 
-  const downloadExcel = async () => {
-    if (!report) return;
-    try {
-      await exportAttendanceExcel(report, courses, activeCourseId);
-      toast.success("Excel report exported.");
-    } catch (err) {
-      console.error("Excel export failed:", err);
-      toast.error("Export failed: " + (err?.message || "Unknown error"));
+  const handleCourseChange = (nextCourseId) => {
+    setActiveCourseId(nextCourseId);
+    onRouteSync?.({ courseId: Number(nextCourseId), reportView: activeReportView, sessionId: null });
+  };
+
+  const handleSubTabChange = (nextView) => {
+    setActiveReportView(nextView);
+    onRouteSync?.({
+      courseId: activeCourseId ? Number(activeCourseId) : null,
+      reportView: nextView,
+      sessionId: nextView === "override" && selectedSessionId ? Number(selectedSessionId) : null,
+    });
+  };
+
+  const openStudentProfile = (studentId) => {
+    if (onOpenStudent) {
+      onOpenStudent(Number(activeCourseId), studentId);
+    } else {
+      setLocalDrawer({ open: true, studentId });
     }
   };
 
-  const getRiskConfig = (pct) => {
-    if (pct >= 80) return { label: "Good", cls: "badge-good", barCls: "" };
-    if (pct >= 75) return { label: "Watch", cls: "badge-warning", barCls: "warning" };
-    return { label: "At Risk", cls: "badge-defaulter", barCls: "danger" };
-  };
+  const filteredSummaryStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    const list = (report?.students || []).filter((st) => {
+      if (tierFilter !== "ALL") {
+        const tierKey = getTierForPercentage(st.attendance_percentage).key;
+        if (tierKey !== tierFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        getStudentRegNo(st).toLowerCase().includes(q) ||
+        (st.full_name || "").toLowerCase().includes(q) ||
+        (st.email || "").toLowerCase().includes(q)
+      );
+    });
 
-  const getRegNo = (student) => {
-    if (student.registration_number) return String(student.registration_number);
-    if (!student.email) return "";
-    return student.email.split("@")[0];
-  };
-
-  const sortedStudents = report?.students ? [...report.students].sort((a, b) => {
-    const regA = getRegNo(a);
-    const regB = getRegNo(b);
-    return regA.localeCompare(regB, undefined, { numeric: true, sensitivity: "base" });
-  }) : [];
-
-  const selectedSession = sessions.find(s => s.id === selectedSessionId || s.id === Number(selectedSessionId));
+    if (sortBy === "pct_asc") {
+      return [...list].sort((a, b) => a.attendance_percentage - b.attendance_percentage || compareStudentsByRegNo(a, b));
+    }
+    if (sortBy === "pct_desc") {
+      return [...list].sort((a, b) => b.attendance_percentage - a.attendance_percentage || compareStudentsByRegNo(a, b));
+    }
+    if (sortBy === "name") {
+      return [...list].sort((a, b) => getStudentDisplayName(a).localeCompare(getStudentDisplayName(b)));
+    }
+    return [...list].sort(compareStudentsByRegNo);
+  }, [report?.students, studentSearch, tierFilter, sortBy]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <ConfirmModal
         open={confirmDeleteOpen}
-        title="Delete Attendance Session"
-        description="Delete this session? All recorded attendance entries for it will be permanently lost."
+        title="Delete Attendance Session?"
+        description="This removes the session from active reports and student percentages. You can undo right after deleting."
         confirmLabel="Delete Session"
         variant="danger"
         loading={deletingSession}
@@ -189,17 +300,43 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
         onCancel={() => !deletingSession && setConfirmDeleteOpen(false)}
       />
 
+      <ExportModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        report={report}
+        courses={courses}
+        activeCourseId={activeCourseId}
+        sessions={sessions}
+        user={user}
+      />
+
+      {!onOpenStudent && (
+        <StudentDrawer
+          open={localDrawer.open}
+          courseId={Number(activeCourseId)}
+          studentId={localDrawer.studentId}
+          onClose={() => setLocalDrawer({ open: false, studentId: null })}
+          onAttendanceChanged={() => fetchReports({ silent: true })}
+        />
+      )}
+
       {/* Header */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+      <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <button onClick={onBack} className="btn-secondary" style={{ padding: "8px 14px" }}>
-            <ArrowLeft size={15} /> Back
-          </button>
+          {onBack && (
+            <button type="button" onClick={onBack} className="btn-secondary" style={{ padding: "8px 14px" }}>
+              <ArrowLeft size={15} /> Overview
+            </button>
+          )}
           <div>
             <h1 style={{ margin: 0, fontSize: 22 }}>
               {report ? report.course_name : "Course Reports"}
             </h1>
-            <p className="text-meta" style={{ marginTop: 2 }}>Attendance analytics &amp; management</p>
+            <p className="text-meta" style={{ marginTop: 2 }}>
+              {report?.institution_name ? `${report.institution_name} · ` : ""}
+              {report?.department_name ? `${report.department_name} · ` : ""}
+              Attendance analytics &amp; management
+            </p>
           </div>
         </div>
 
@@ -211,224 +348,361 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
                 id="course-select"
                 className="form-input"
                 value={activeCourseId}
-                onChange={(e) => setActiveCourseId(parseInt(e.target.value))}
-                style={{ width: "auto", minWidth: 140, maxWidth: "100%", padding: "7px 32px 7px 12px" }}
+                onChange={(e) => handleCourseChange(e.target.value)}
+                style={{ width: "auto", minWidth: 160, maxWidth: "100%", padding: "7px 32px 7px 12px", minHeight: 40 }}
               >
-                {courses.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
             </div>
           )}
-          <button onClick={downloadExcel} className="btn-primary" disabled={loading || !report} style={{ gap: 8 }}>
-            <FileSpreadsheet size={15} /> Export Excel
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            className="btn-primary teacher-touch-btn"
+            disabled={loading || !report}
+            style={{ gap: 8 }}
+          >
+            <FileSpreadsheet size={15} /> Export / Print
           </button>
         </div>
       </div>
 
-      {error && <div className="alert alert-warning"><AlertTriangle size={16} />{error}</div>}
+      {/* Date Range Filter Bar */}
+      <div className="no-print glass-c" style={{ display: "flex", flexWrap: "wrap", gap: 10, padding: "10px 14px", borderRadius: 12, alignItems: "center" }}>
+        <span className="text-meta" style={{ fontSize: 12, fontWeight: 600 }}>Date Range:</span>
+        <input
+          type="date"
+          aria-label="Filter report from date"
+          className="form-input"
+          value={dateFrom}
+          onChange={(e) => setDateFrom(e.target.value)}
+          style={{ width: 150, fontSize: 12.5, minHeight: 36 }}
+        />
+        <span className="text-meta" style={{ fontSize: 12 }}>to</span>
+        <input
+          type="date"
+          aria-label="Filter report to date"
+          className="form-input"
+          value={dateTo}
+          onChange={(e) => setDateTo(e.target.value)}
+          style={{ width: 150, fontSize: 12.5, minHeight: 36 }}
+        />
+        {(dateFrom || dateTo) && (
+          <button
+            type="button"
+            onClick={() => {
+              setDateFrom("");
+              setDateTo("");
+            }}
+            className="btn-secondary"
+            style={{ padding: "5px 10px", fontSize: 12 }}
+          >
+            Reset Dates
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => fetchReports()}
+          className="btn-secondary"
+          style={{ marginLeft: "auto", padding: "6px 12px", fontSize: 12 }}
+        >
+          <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Refresh
+        </button>
+      </div>
+
+      {error && (
+        <div className="alert alert-warning no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 8 }}><AlertTriangle size={16} /> {error}</span>
+          <button type="button" onClick={() => fetchReports()} className="btn-secondary" style={{ fontSize: 12 }}>Retry</button>
+        </div>
+      )}
 
       {loading ? (
         <SkeletonPage />
       ) : (
-        <>
+        <div className="no-print" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           {/* KPI Cards */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
             {[
-              { label: "Sessions Held",    value: report?.total_sessions || 0,            color: "var(--cyan)",    glow: "rgba(129,140,248,0.2)" },
-              { label: "Students Enrolled", value: report?.students?.length || 0,           color: "var(--emerald)", glow: "rgba(79,142,247,0.2)" },
-              { label: "At-Risk (<75%)",   value: report?.defaulters_list?.length || 0,    color: "var(--danger)",  glow: "rgba(248,113,113,0.18)" },
-            ].map(kpi => (
-              <div key={kpi.label} className="glass-b" style={{
-                padding: "16px 18px",
-                borderTop: `2px solid ${kpi.color}`,
-                position: "relative", overflow: "hidden",
-              }}>
-                <div style={{ position: "absolute", top: -20, right: -20, width: 80, height: 80, background: `radial-gradient(circle, ${kpi.glow}, transparent 70%)`, borderRadius: "50%" }} />
-                <p className="text-meta" style={{ margin: "0 0 6px 0", fontSize: 11 }}>{kpi.label}</p>
-                <div style={{ fontSize: 28, fontWeight: 800, color: kpi.color, letterSpacing: -1 }}>{kpi.value}</div>
+              { label: "Sessions Held", value: report?.total_sessions || 0, color: "var(--cyan)" },
+              { label: "Students Enrolled", value: report?.students?.length || 0, color: "var(--emerald)" },
+              { label: "At-Risk (<75%)", value: report?.defaulters_list?.length || 0, color: "var(--danger)" },
+            ].map((kpi) => (
+              <div key={kpi.label} className="glass-b" style={{ padding: "14px 18px", borderTop: `2px solid ${kpi.color}`, borderRadius: 14 }}>
+                <p className="text-meta" style={{ margin: "0 0 6px", fontSize: 11 }}>{kpi.label}</p>
+                <div style={{ fontSize: 26, fontWeight: 800, color: kpi.color, letterSpacing: -0.8 }}>{kpi.value}</div>
               </div>
             ))}
           </div>
 
-          {/* Defaulters alert */}
-          {(report?.defaulters_list?.length || 0) > 0 && (
-            <div className="alert alert-danger">
-              <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-              <div>
-                <div style={{ fontWeight: 700, marginBottom: 2 }}>Attendance Risk Alert</div>
-                <div style={{ fontSize: 13, opacity: 0.85 }}>
-                  {report.defaulters_list.length} student{report.defaulters_list.length > 1 ? "s are" : " is"} below the 75% attendance threshold.
-                </div>
-              </div>
-            </div>
-          )}
+          {/* Segmented Sub-Tab Navigation */}
+          <div
+            className="admin-subtabs"
+            role="tablist"
+            aria-label="Reports sections"
+            style={{ alignSelf: "flex-start" }}
+          >
+            {[
+              { id: "summary", label: "Summary Roster", icon: Users },
+              { id: "override", label: "Session Override", icon: Sliders },
+              { id: "trends", label: "Trends & Analytics", icon: TrendingUp },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = activeReportView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSubTabChange(tab.id)}
+                  className={`admin-subtab ${active ? "active" : ""}`}
+                >
+                  <Icon size={14} /> {tab.label}
+                </button>
+              );
+            })}
+          </div>
 
-          {/* Navigation back button when inside a specific panel */}
-          {activeReportView !== "grid" && (
-            <div>
-              <button
-                onClick={() => setActiveReportView("grid")}
-                className="btn-secondary"
-                style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", fontSize: 13, borderRadius: 8 }}
-              >
-                <ArrowLeft size={14} /> Back to Reports Overview
-              </button>
-            </div>
-          )}
-
-          {/* ── Action Grid (Two Cards) ── */}
-          {activeReportView === "grid" && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>
-              <DashboardActionCard
-                icon={Sliders}
-                color="var(--purple)"
-                title="Session Override Panel"
-                description="Review attendance for specific sessions, delete sessions, or modify student presence statuses."
-                badge={selectedSession && (
-                  <span className="badge badge-good" style={{ fontSize: 10, padding: "2px 7px" }}>
-                    Session {selectedSession.session_number ?? selectedSession.id}
-                  </span>
-                )}
-                stats={[
-                  { label: "Sessions", value: sessions.length, color: "var(--purple)" },
-                  { label: "Selected", value: selectedSession ? (selectedSession.present_count !== undefined ? `${selectedSession.present_count} present` : "Ready") : (sessions.length > 0 ? "Ready" : "None") }
-                ]}
-                buttonText="Open Override Panel"
-                onClick={() => setActiveReportView("override")}
-              />
-
-              <DashboardActionCard
-                icon={Users}
-                color="var(--emerald)"
-                title="Students Attendance Summary"
-                description="Inspect the full class roster, individual attendance rates, progress bars, and risk indicators."
-                badge={(report?.defaulters_list?.length || 0) > 0 && (
-                  <span className="badge badge-defaulter" style={{ fontSize: 10, padding: "2px 7px" }}>
-                    {report.defaulters_list.length} At Risk
-                  </span>
-                )}
-                stats={[
-                  { label: "Enrolled", value: sortedStudents.length, color: "var(--emerald)" },
-                  { label: "At Risk", value: report?.defaulters_list?.length || 0, color: (report?.defaulters_list?.length || 0) > 0 ? "var(--danger)" : "var(--text-muted)" }
-                ]}
-                buttonText="View Attendance Summary"
-                onClick={() => setActiveReportView("summary")}
-              />
-            </div>
-          )}
-
-          {/* ── Session Override View ── */}
-          {activeReportView === "override" && (
-            sessions.length > 0 ? (
-              <SessionOverridePanel 
-                sessions={sessions}
-                selectedSessionId={selectedSessionId}
-                onSessionChange={setSelectedSessionId}
-                onDeleteSession={deleteSession}
-                sessionAttendance={sessionAttendance}
-                onToggle={toggleAttendance}
-                onBulkOverride={handleBulkOverride}
-                bulkLoading={bulkLoading}
-                bulkError={bulkError}
-                courses={courses}
-                activeCourseId={activeCourseId}
-                onReplicated={fetchReports}
-              />
-            ) : (
-              <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>
-                <div style={{ width: 56, height: 56, margin: "0 auto 16px", background: "rgba(167,139,250,0.15)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <Sliders size={26} color="var(--purple)" strokeWidth={1.5} />
-                </div>
-                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>No Sessions Recorded</h3>
-                <p className="text-meta" style={{ marginTop: 6 }}>
-                  No attendance sessions have been held for this course yet. Start a session from the Overview page to record attendance.
-                </p>
-              </div>
-            )
-          )}
-
-          {/* ── Student Summary Table View ── */}
-          {activeReportView === "summary" && (
-            sortedStudents.length > 0 ? (
-              <div className="glass-b" style={{ padding: 24, borderRadius: 16 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <div style={{ width: 38, height: 38, borderRadius: 10, background: "rgba(79,142,247,0.15)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <Users size={20} color="var(--emerald)" />
-                    </div>
+          {/* Animated Sub-Tab Content */}
+          <FadeSwitch activeKey={activeReportView} fadeOutDuration={135}>
+            {activeReportView === "summary" && (
+              (report?.students?.length || 0) > 0 ? (
+                <div className="glass-b panel-pad" style={{ borderRadius: 16, display: "flex", flexDirection: "column", gap: 16 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
                     <div>
                       <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Students Attendance Summary</h3>
-                      <p className="text-meta" style={{ margin: 0, fontSize: 12 }}>
-                        {sortedStudents.length} enrolled students · Sorted by Registration Number
+                      <p className="text-meta" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                        Click any student row to inspect timeline, safety margin, or send a warning
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSortBy((s) =>
+                          s === "reg" ? "pct_asc" : s === "pct_asc" ? "pct_desc" : s === "pct_desc" ? "name" : "reg"
+                        )
+                      }
+                      className="btn-secondary"
+                      style={{ padding: "6px 12px", fontSize: 12 }}
+                    >
+                      <ArrowUpDown size={13} />{" "}
+                      {sortBy === "reg"
+                        ? "Sort: Reg No."
+                        : sortBy === "pct_asc"
+                        ? "Sort: Lowest %"
+                        : sortBy === "pct_desc"
+                        ? "Sort: Highest %"
+                        : "Sort: Name"}
+                    </button>
                   </div>
-                </div>
 
-                <div className="table-container">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Registration No.</th>
-                        <th>Student Name & Email</th>
-                        <th>Sessions Attended</th>
-                        <th>Attendance %</th>
-                        <th>Risk Level</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortedStudents.map(student => {
-                        const risk = getRiskConfig(student.attendance_percentage);
-                        const regNo = getRegNo(student);
+                  {/* Search + Tier Filter */}
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                    <div style={{ position: "relative", flex: "1 1 200px" }}>
+                      <Search size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
+                      <input
+                        type="search"
+                        className="form-input"
+                        value={studentSearch}
+                        onChange={(e) => setStudentSearch(e.target.value)}
+                        placeholder="Search by reg no, name, or email…"
+                        style={{ paddingLeft: 34, fontSize: 13, minHeight: 38 }}
+                      />
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {[
+                        { id: "ALL", label: "All" },
+                        { id: "SAFE", label: "Good", tier: RISK_TIERS.SAFE },
+                        { id: "WARNING", label: "Watch", tier: RISK_TIERS.WARNING },
+                        { id: "SEVERE", label: "Severe", tier: RISK_TIERS.SEVERE },
+                        { id: "CRITICAL", label: "Critical", tier: RISK_TIERS.CRITICAL },
+                      ].map((chip) => {
+                        const isSelected = tierFilter === chip.id;
+                        const t = chip.tier;
                         return (
-                          <tr key={student.id}>
-                            <td style={{ fontWeight: 600, color: "var(--cyan)", fontFamily: "monospace", fontSize: 13 }}>
-                              {regNo}
-                            </td>
-                            <td style={{ fontWeight: 500 }}>
-                              <div style={{ fontSize: 14 }}>{student.full_name || regNo}</div>
-                              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{student.email}</div>
-                            </td>
-                            <td style={{ color: "var(--text-secondary)" }}>{student.attended_count} / {report.total_sessions}</td>
-                            <td>
-                              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 100 }}>
-                                <span style={{ fontWeight: 700, fontSize: 14, color: student.attendance_percentage < 75 ? "var(--danger)" : "var(--emerald)" }}>
-                                  {student.attendance_percentage.toFixed(1)}%
-                                </span>
-                                <div className="progress-bar">
-                                  <div
-                                    className={`progress-fill ${risk.barCls}`}
-                                    style={{ width: `${Math.min(student.attendance_percentage, 100)}%` }}
-                                  />
-                                </div>
-                              </div>
-                            </td>
-                            <td>
-                              <span className={`badge ${risk.cls}`}>{risk.label}</span>
-                            </td>
-                          </tr>
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() => setTierFilter(chip.id)}
+                            aria-pressed={isSelected}
+                            className={isSelected && !t ? "btn-primary" : "teacher-filter-chip"}
+                            style={{
+                              padding: "6px 12px",
+                              fontSize: 12,
+                              borderRadius: 9,
+                              fontWeight: isSelected ? 700 : 600,
+                              cursor: "pointer",
+                              fontFamily: "inherit",
+                              transition: "all 150ms ease",
+                              ...(t
+                                ? {
+                                    background: isSelected ? t.solidBg : t.bg,
+                                    color: isSelected ? "#ffffff" : t.color,
+                                    border: `1px solid ${isSelected ? t.solidBg : t.border}`,
+                                    boxShadow: isSelected ? `0 4px 12px color-mix(in srgb, ${t.solidBg} 35%, transparent)` : "none",
+                                  }
+                                : !isSelected
+                                ? {
+                                    background: "var(--glass-c)",
+                                    color: "var(--text-secondary)",
+                                    border: "1px solid var(--glass-border)",
+                                  }
+                                : {}),
+                            }}
+                          >
+                            {chip.label}
+                          </button>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </div>
+                  </div>
+
+                  <div className="table-container">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Registration No.</th>
+                          <th>Student</th>
+                          <th>Attended</th>
+                          <th>Attendance %</th>
+                          <th>Standing</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredSummaryStudents.map((student) => {
+                          const regNo = getStudentRegNo(student);
+                          const tier = getTierForPercentage(student.attendance_percentage);
+                          return (
+                            <tr
+                              key={student.id}
+                              onClick={() => openStudentProfile(student.id)}
+                              style={{ cursor: "pointer" }}
+                            >
+                              <td style={{ fontWeight: 600, color: "var(--cyan)", fontFamily: "monospace", fontSize: 13 }}>
+                                {regNo}
+                              </td>
+                              <td>
+                                <div style={{ fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}>
+                                  {getStudentDisplayName(student)}
+                                  <ChevronRight size={13} color="var(--text-muted)" />
+                                </div>
+                                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{student.email}</div>
+                              </td>
+                              <td style={{ color: "var(--text-secondary)" }}>
+                                {student.attended_count} / {report.total_sessions}
+                              </td>
+                              <td>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 110 }}>
+                                  <span style={{ fontWeight: 700, fontSize: 14, color: student.attendance_percentage < 75 ? "var(--danger)" : "var(--emerald)" }}>
+                                    {Number(student.attendance_percentage).toFixed(1)}%
+                                  </span>
+                                  <div className="progress-bar">
+                                    <div
+                                      className={`progress-fill ${tier.barClass}`}
+                                      style={{ width: `${Math.min(student.attendance_percentage, 100)}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                <TierBadge tierKey={tier.key} compact />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>
-                <div style={{ width: 56, height: 56, margin: "0 auto 16px", background: "rgba(79,142,247,0.15)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <Users size={26} color="var(--emerald)" strokeWidth={1.5} />
+              ) : (
+                <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>
+                  <Users size={28} color="var(--emerald)" style={{ marginBottom: 10 }} />
+                  <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>No Students Enrolled</h3>
+                  <p className="text-meta" style={{ marginTop: 6 }}>No students are enrolled in this course yet.</p>
                 </div>
-                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>No Students Enrolled</h3>
-                <p className="text-meta" style={{ marginTop: 6 }}>
-                  No students are enrolled in this course yet.
-                </p>
-              </div>
-            )
-          )}
-        </>
+              )
+            )}
+
+            {activeReportView === "override" && (
+              sessions.length > 0 ? (
+                <SessionOverridePanel
+                  sessions={sessions}
+                  selectedSessionId={selectedSessionId}
+                  onSessionChange={(sid) => {
+                    setSelectedSessionId(sid);
+                    onRouteSync?.({ courseId: Number(activeCourseId), reportView: "override", sessionId: sid });
+                  }}
+                  onDeleteSession={() => setConfirmDeleteOpen(true)}
+                  sessionAttendance={sessionAttendance}
+                  onToggle={toggleAttendance}
+                  onBulkOverride={handleBulkOverride}
+                  bulkLoading={bulkLoading}
+                  bulkError={bulkError}
+                  courses={courses}
+                  activeCourseId={activeCourseId}
+                  onReplicated={() => fetchReports({ silent: true })}
+                  onOpenStudent={openStudentProfile}
+                />
+              ) : (
+                <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>
+                  <Sliders size={26} color="var(--purple)" style={{ marginBottom: 10 }} />
+                  <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>No Sessions Recorded</h3>
+                  <p className="text-meta" style={{ marginTop: 6 }}>
+                    Start a session from Overview or My Courses to record attendance.
+                  </p>
+                </div>
+              )
+            )}
+
+            {activeReportView === "trends" && <AttendanceTrendsPanel report={report} />}
+          </FadeSwitch>
+        </div>
+      )}
+
+      {/* Clean A4 Print / PDF Sheet */}
+      {report && (
+        <div className="print-only-sheet">
+          <h2 style={{ margin: "0 0 4px" }}>
+            {report.institution_name || "Quorum"} — Attendance Report
+          </h2>
+          <p style={{ margin: "0 0 12px", fontSize: 12 }}>
+            <strong>Course:</strong> {report.course_name}
+            {report.department_name ? ` · ${report.department_name}` : ""}
+            {report.semester_name ? ` · ${report.semester_name}` : ""}
+            {report.section_name ? ` · ${report.section_name}` : ""}
+            {" · "}
+            <strong>Sessions:</strong> {report.total_sessions}
+            {" · "}
+            <strong>Printed:</strong> {formatLocalDate(new Date().toISOString())}
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Registration No.</th>
+                <th>Name</th>
+                <th>Attended</th>
+                <th>%</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredSummaryStudents.map((st, idx) => (
+                <tr key={st.id}>
+                  <td>{idx + 1}</td>
+                  <td>{getStudentRegNo(st)}</td>
+                  <td>{getStudentDisplayName(st)}</td>
+                  <td>{st.attended_count} / {report.total_sessions}</td>
+                  <td>{Number(st.attendance_percentage).toFixed(1)}%</td>
+                  <td>{st.attendance_percentage >= 75 ? "Clear" : "Short (<75%)"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );

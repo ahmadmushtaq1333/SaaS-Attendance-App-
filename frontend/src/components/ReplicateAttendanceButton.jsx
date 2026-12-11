@@ -48,6 +48,7 @@ export default function ReplicateAttendanceButton({
   const [error, setError] = useState("");
   const [conflictData, setConflictData] = useState(null);
   const [selectedConflictSessionId, setSelectedConflictSessionId] = useState(null);
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const [done, setDone] = useState(null);
 
   const triggerRef = useRef(null);
@@ -103,6 +104,7 @@ export default function ReplicateAttendanceButton({
     setError("");
     setConflictData(null);
     setSelectedConflictSessionId(null);
+    setConfirmReplace(false);
     setDone(null);
     setLoading(false);
   };
@@ -422,24 +424,55 @@ export default function ReplicateAttendanceButton({
                   <ChevronRight size={16} color="var(--text-muted)" aria-hidden="true" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => doReplicate("replace", activeConflictTargetId)}
-                  disabled={loading}
-                  className="replicate-focus-ring"
-                  style={conflictBtnStyle}
-                >
-                  <RefreshCw size={18} color="var(--warning)" style={{ flexShrink: 0 }} aria-hidden="true" />
-                  <div style={{ flex: 1, textAlign: "left" }}>
-                    <div style={{ fontWeight: 700, fontSize: 14, color: "var(--text-primary)" }}>
-                      Replace Existing Class
+                {!confirmReplace ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReplace(true)}
+                    disabled={loading}
+                    className="replicate-focus-ring"
+                    style={conflictBtnStyle}
+                  >
+                    <RefreshCw size={18} color="var(--warning)" style={{ flexShrink: 0 }} aria-hidden="true" />
+                    <div style={{ flex: 1, textAlign: "left" }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, color: "var(--text-primary)" }}>
+                        Replace Existing Class
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                        Overwrite the existing session&apos;s attendance with this session&apos;s records
+                      </div>
                     </div>
-                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                      Overwrite the existing session&apos;s attendance with this session&apos;s records
+                    <ChevronRight size={16} color="var(--text-muted)" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <div className="alert alert-danger" style={{ margin: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      Confirm overwrite? Existing attendance entries in the selected class will be permanently replaced.
+                    </div>
+                    <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReplace(false)}
+                        disabled={loading}
+                        className="btn-secondary"
+                        style={{ padding: "6px 12px", fontSize: 12 }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmReplace(false);
+                          doReplicate("replace", activeConflictTargetId);
+                        }}
+                        disabled={loading}
+                        className="btn-danger"
+                        style={{ padding: "6px 14px", fontSize: 12 }}
+                      >
+                        Yes, Replace Class
+                      </button>
                     </div>
                   </div>
-                  <ChevronRight size={16} color="var(--text-muted)" aria-hidden="true" />
-                </button>
+                )}
               </div>
             )}
 

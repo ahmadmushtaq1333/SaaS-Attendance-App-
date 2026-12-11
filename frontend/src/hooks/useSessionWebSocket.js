@@ -1,29 +1,23 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { getAccessToken } from "../services/api";
 
 /**
  * useSessionWebSocket
  *
  * Establishes a real-time bidirectional WebSocket channel for live attendance updates.
- * Includes automatic reconnection with exponential backoff, ping/pong heartbeats,
- * and graceful fallback tracking.
- *
- * @param {Object} options
- * @param {number|null} options.sessionId - Active attendance session ID
- * @param {Function} [options.onAttendanceMarked] - Callback when student marks attendance
- * @param {Function} [options.onRosterOverride] - Callback when attendance is overridden
- * @param {Function} [options.onSessionStopped] - Callback when session is ended
- * @param {boolean} [options.enabled=true] - Whether to connect
- * @returns {{ isConnected: boolean, status: string, lastMessage: any }}
+ * Includes ?token= fallback for browsers/cross-origin hosts where HttpOnly cookies
+ * aren't attached to WebSocket upgrades, plus automatic reconnect & heartbeats.
  */
 export function useSessionWebSocket({
   sessionId,
   onAttendanceMarked,
   onRosterOverride,
   onSessionStopped,
+  onSessionUpdated,
   enabled = true,
 }) {
   const [isConnected, setIsConnected] = useState(false);
-  const [status, setStatus] = useState("disconnected"); // "disconnected" | "connecting" | "connected" | "error"
+  const [status, setStatus] = useState("disconnected");
   const [lastMessage, setLastMessage] = useState(null);
 
   const socketRef = useRef(null);
@@ -32,17 +26,18 @@ export function useSessionWebSocket({
   const reconnectAttemptsRef = useRef(0);
   const isMountedRef = useRef(true);
 
-  // Keep callback refs fresh without resetting connection
   const callbacksRef = useRef({
     onAttendanceMarked,
     onRosterOverride,
     onSessionStopped,
+    onSessionUpdated,
   });
   useEffect(() => {
     callbacksRef.current = {
       onAttendanceMarked,
       onRosterOverride,
       onSessionStopped,
+      onSessionUpdated,
     };
   });
 
@@ -51,26 +46,24 @@ export function useSessionWebSocket({
     let base;
 
     if (apiUrl) {
-      // E.g. https://api.quorum.com/api -> wss://api.quorum.com/ws/sessions/123/
       base = apiUrl.replace(/\/api\/?$/, "");
       base = base.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
     } else {
-      // Dev fallback: use window.location host or localhost:8000
       const isHttps = window.location.protocol === "https:";
       const wsProto = isHttps ? "wss:" : "ws:";
       const host = window.location.hostname;
-      // In Vite dev server, backend is typically on :8000
       const port = window.location.port === "5173" ? "8000" : window.location.port;
       base = `${wsProto}//${host}${port ? `:${port}` : ""}`;
     }
 
-    return `${base}/ws/sessions/${id}/`;
+    const token = getAccessToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+    return `${base}/ws/sessions/${id}/${qs}`;
   }, []);
 
   const connect = useCallback(() => {
     if (!sessionId || !enabled) return;
 
-    // Clear existing socket if any
     if (socketRef.current) {
       try {
         socketRef.current.close();
@@ -92,7 +85,6 @@ export function useSessionWebSocket({
         setStatus("connected");
         reconnectAttemptsRef.current = 0;
 
-        // Start 30s heartbeat to keep connection alive through reverse proxies
         if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
         heartbeatIntervalRef.current = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -113,6 +105,8 @@ export function useSessionWebSocket({
             callbacksRef.current.onRosterOverride?.(payload.data);
           } else if (payload.type === "session.stopped") {
             callbacksRef.current.onSessionStopped?.(payload.data);
+          } else if (payload.type === "session.updated") {
+            callbacksRef.current.onSessionUpdated?.(payload.data);
           }
         } catch (err) {
           console.error("Failed to parse WebSocket message:", err);
@@ -130,7 +124,6 @@ export function useSessionWebSocket({
         setStatus("disconnected");
         if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
 
-        // Do not auto-reconnect if closed normally (1000) or unauthorized (4401/4403)
         if (event.code !== 1000 && event.code !== 4401 && event.code !== 4403) {
           const delay = Math.min(10000, 1000 * Math.pow(2, reconnectAttemptsRef.current));
           reconnectAttemptsRef.current += 1;

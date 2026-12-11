@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
 import Login from "./pages/Login";
 import API, { clearAuthTokens } from "./services/api";
-import { LogOut, Bell, Settings, Activity, BarChart2, Home, Sun, Moon } from "lucide-react";
+import {
+  LogOut, Bell, Settings, Activity, BarChart2, Home, Sun, Moon,
+  Zap, BookOpen, AlertTriangle, History, Command
+} from "lucide-react";
 import RoleRouter from "./components/RoleRouter";
 import { AUTH_EVENTS } from "./constants/events";
 import SetNameModal from "./components/SetNameModal";
@@ -9,12 +12,47 @@ import { ToastProvider } from "./components/ui/ToastProvider";
 import { SkeletonPage } from "./components/ui/Skeleton";
 import NotificationsPopover from "./components/NotificationsPopover";
 import SettingsDrawer from "./components/SettingsDrawer";
+import { useTeacherRoute } from "./hooks/useTeacherRoute";
+import { parseUTCDate } from "./utils/date";
+import { clearTeacherCache } from "./utils/teacherCache";
+
+function LiveNavBadge({ expiryTime }) {
+  const [secsLeft, setSecsLeft] = useState(() =>
+    expiryTime ? Math.max(0, Math.floor((parseUTCDate(expiryTime) - new Date()) / 1000)) : 0
+  );
+
+  useEffect(() => {
+    if (!expiryTime) {
+      setSecsLeft(0);
+      return;
+    }
+    const tick = () => {
+      setSecsLeft(Math.max(0, Math.floor((parseUTCDate(expiryTime) - new Date()) / 1000)));
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [expiryTime]);
+
+  if (!expiryTime || secsLeft <= 0) return null;
+  const m = Math.floor(secsLeft / 60);
+  const s = String(secsLeft % 60).padStart(2, "0");
+
+  return (
+    <span
+      className="badge badge-good"
+      style={{ fontSize: 10, padding: "1px 6px", display: "inline-flex", alignItems: "center", gap: 4 }}
+    >
+      <span className="pulse-dot" style={{ width: 5, height: 5 }} />
+      {m}:{s}
+    </span>
+  );
+}
 
 function AppShell() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [currentView, setCurrentView] = useState("dashboard");
-  const [selectedCourseId, setSelectedCourseId] = useState(null);
   const [lightMode, setLightMode] = useState(() => localStorage.getItem("theme") !== "dark");
 
   const [notifOpen, setNotifOpen] = useState(false);
@@ -23,6 +61,15 @@ function AppShell() {
   const [notifLoading, setNotifLoading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminTabRequest, setAdminTabRequest] = useState(null);
+
+  // Teacher Console URL routing + live navbar badges (expiryTime avoids 1s App re-renders)
+  const teacherRoute = useTeacherRoute();
+  const [teacherPaletteOpen, setTeacherPaletteOpen] = useState(false);
+  const [teacherLiveMeta, setTeacherLiveMeta] = useState({
+    hasLive: false,
+    expiryTime: null,
+    atRiskCount: 0,
+  });
 
   useEffect(() => {
     if (lightMode) {
@@ -83,6 +130,7 @@ function AppShell() {
       // Ignore errors — still clear client state
     }
     clearAuthTokens();
+    clearTeacherCache();
     setUser(null);
   };
 
@@ -92,19 +140,56 @@ function AppShell() {
   };
 
   const isAdmin = Boolean(user && (user.role === "admin" || user.is_staff));
+  const isTeacher = Boolean(user && user.role === "teacher");
 
   const teacherLinks = [
-    { id: "dashboard", label: "Overview", icon: <Home size={14} /> },
+    { id: "overview", label: "Overview", icon: <Home size={14} /> },
+    {
+      id: "live",
+      label: "Live",
+      icon: <Zap size={14} />,
+      badge: teacherLiveMeta.hasLive ? <LiveNavBadge expiryTime={teacherLiveMeta.expiryTime} /> : null,
+    },
+    { id: "courses", label: "Courses", icon: <BookOpen size={14} /> },
+    {
+      id: "alerts",
+      label: "Alerts",
+      icon: <AlertTriangle size={14} />,
+      badge: teacherLiveMeta.atRiskCount > 0 ? (
+        <span
+          className="badge badge-defaulter"
+          style={{ fontSize: 10, padding: "1px 6px" }}
+        >
+          {teacherLiveMeta.atRiskCount}
+        </span>
+      ) : null,
+    },
+    { id: "history", label: "History", icon: <History size={14} /> },
     { id: "reports", label: "Reports", icon: <BarChart2 size={14} /> },
+    { id: "activity", label: "Activity", icon: <Activity size={14} /> },
   ];
+
+  // Keep mobile bottom nav <= 5 items per UX guidelines
+  const mobileTeacherLinks = teacherLinks.filter((l) =>
+    ["overview", "live", "courses", "alerts", "reports"].includes(l.id)
+  );
   const studentLinks = [{ id: "dashboard", label: "Dashboard", icon: <Home size={14} /> }];
 
-  const navLinks = !user ? [] : user.role === "teacher" ? teacherLinks : studentLinks;
+  const navLinks = !user ? [] : isTeacher ? teacherLinks : studentLinks;
+  const mobileNavLinks = !user ? [] : isTeacher ? mobileTeacherLinks : studentLinks;
 
   const handleNotifNavigate = (item) => {
     if (item.target_tab && isAdmin) {
       setCurrentView("admin");
       setAdminTabRequest(item.target_tab);
+    } else if (isTeacher) {
+      if (String(item.id || "").startsWith("teacher-live")) {
+        teacherRoute.navigate({ tab: "live" });
+      } else if (item.target_tab) {
+        teacherRoute.navigate({ tab: item.target_tab });
+      } else {
+        teacherRoute.navigate({ tab: "overview" });
+      }
     } else if (item.target_view) {
       setCurrentView(item.target_view);
     }
@@ -184,19 +269,43 @@ function AppShell() {
             </div>
 
             <div className="nav-links">
-              {navLinks.map((link) => (
-                <button
-                  key={link.id}
-                  className={`nav-link ${currentView === link.id ? "active" : ""}`}
-                  onClick={() => setCurrentView(link.id)}
-                >
-                  {link.icon}
-                  {link.label}
-                </button>
-              ))}
+              {navLinks.map((link) => {
+                const isActive = isTeacher
+                  ? teacherRoute.tab === link.id
+                  : currentView === link.id;
+                return (
+                  <button
+                    key={link.id}
+                    type="button"
+                    className={`nav-link ${isActive ? "active" : ""}`}
+                    onClick={() => {
+                      if (isTeacher) teacherRoute.navigate({ tab: link.id });
+                      else setCurrentView(link.id);
+                    }}
+                  >
+                    {link.icon}
+                    <span>{link.label}</span>
+                    {link.badge}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="nav-actions" style={{ position: "relative" }}>
+              {isTeacher && (
+                <button
+                  type="button"
+                  className="nav-icon-btn desktop-only"
+                  onClick={() => setTeacherPaletteOpen(true)}
+                  title="Quick Command Palette (Ctrl+K / Cmd+K)"
+                  aria-label="Open command palette"
+                  style={{ width: "auto", padding: "0 10px", gap: 5, fontSize: 11.5 }}
+                >
+                  <Command size={13} />
+                  <span>⌘K</span>
+                </button>
+              )}
+
               <button
                 className="nav-icon-btn"
                 onClick={() => setLightMode(!lightMode)}
@@ -273,18 +382,27 @@ function AppShell() {
           </nav>
         )}
 
-        {!isAdmin && navLinks.length > 1 && (
+        {!isAdmin && mobileNavLinks.length > 1 && (
           <div className="mobile-nav-bar">
-            {navLinks.map((link) => (
-              <button
-                key={link.id}
-                className={`mobile-nav-link ${currentView === link.id ? "active" : ""}`}
-                onClick={() => setCurrentView(link.id)}
-              >
-                {link.icon}
-                <span>{link.label}</span>
-              </button>
-            ))}
+            {mobileNavLinks.map((link) => {
+              const isActive = isTeacher
+                ? teacherRoute.tab === link.id
+                : currentView === link.id;
+              return (
+                <button
+                  key={link.id}
+                  type="button"
+                  className={`mobile-nav-link ${isActive ? "active" : ""}`}
+                  onClick={() => {
+                    if (isTeacher) teacherRoute.navigate({ tab: link.id });
+                    else setCurrentView(link.id);
+                  }}
+                >
+                  {link.icon}
+                  <span>{link.label}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -306,7 +424,10 @@ function AppShell() {
             <RoleRouter
               user={user}
               currentView={currentView}
-              selectedCourseId={selectedCourseId}
+              teacherRoute={teacherRoute}
+              teacherPaletteOpen={teacherPaletteOpen}
+              setTeacherPaletteOpen={setTeacherPaletteOpen}
+              onSyncTeacherLiveMeta={setTeacherLiveMeta}
               adminTabRequest={adminTabRequest}
               onConsumeAdminTabRequest={() => setAdminTabRequest(null)}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -314,11 +435,6 @@ function AppShell() {
               lightMode={lightMode}
               setLightMode={setLightMode}
               notificationsProps={notificationsProps}
-              onViewReports={(courseId) => {
-                setSelectedCourseId(courseId);
-                setCurrentView("reports");
-              }}
-              onBack={() => setCurrentView("dashboard")}
             />
           </main>
         ) : (
@@ -326,7 +442,10 @@ function AppShell() {
             <RoleRouter
               user={user}
               currentView={currentView}
-              selectedCourseId={selectedCourseId}
+              teacherRoute={teacherRoute}
+              teacherPaletteOpen={teacherPaletteOpen}
+              setTeacherPaletteOpen={setTeacherPaletteOpen}
+              onSyncTeacherLiveMeta={setTeacherLiveMeta}
               adminTabRequest={adminTabRequest}
               onConsumeAdminTabRequest={() => setAdminTabRequest(null)}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -334,11 +453,6 @@ function AppShell() {
               lightMode={lightMode}
               setLightMode={setLightMode}
               notificationsProps={notificationsProps}
-              onViewReports={(courseId) => {
-                setSelectedCourseId(courseId);
-                setCurrentView("reports");
-              }}
-              onBack={() => setCurrentView("dashboard")}
             />
           </main>
         )}

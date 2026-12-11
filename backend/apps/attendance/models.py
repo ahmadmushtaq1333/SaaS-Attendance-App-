@@ -4,16 +4,29 @@ from django.conf import settings
 from django.utils import timezone
 from apps.courses.models import Course
 
+class ActiveSessionManager(models.Manager):
+    """Default manager that excludes soft-deleted attendance sessions."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(deleted_at__isnull=True)
+
+
 class AttendanceSession(models.Model):
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name="sessions")
     start_time = models.DateTimeField(default=timezone.now, db_index=True)
     expiry_time = models.DateTimeField(db_index=True)
+    topic = models.CharField(max_length=255, blank=True, default="")
+    is_paused = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     # Replication audit fields
     is_replicated = models.BooleanField(default=False)
     replicated_from = models.ForeignKey(
         "self", on_delete=models.SET_NULL,
         null=True, blank=True, related_name="replications"
     )
+
+    objects = ActiveSessionManager()
+    all_objects = models.Manager()
 
     def __str__(self):
         return f"Session for {self.course.name} ({self.id})"

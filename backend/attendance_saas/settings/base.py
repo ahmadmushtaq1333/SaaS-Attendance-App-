@@ -178,4 +178,13 @@ CELERY_TASK_TIME_LIMIT = 30 * 60  # 30 minutes
 CELERY_TASK_ALWAYS_EAGER = config("CELERY_TASK_ALWAYS_EAGER", default=True, cast=bool)
 CELERY_TASK_EAGER_PROPAGATES = True
 
+# Optional Celery Beat schedule for weekly teacher at-risk attendance digests
+from celery.schedules import crontab
+CELERY_BEAT_SCHEDULE = {
+    "weekly-teacher-attendance-digest": {
+        "task": "apps.reports.tasks.send_weekly_teacher_digests",
+        "schedule": crontab(hour=8, minute=0, day_of_week="mon"),
+    },
+}
+
 

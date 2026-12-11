@@ -1,7 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, Sun, Moon, Shield, Building2, Mail, User as UserIcon, LogOut, Fingerprint } from "lucide-react";
+import { X, Sun, Moon, Shield, Building2, Mail, User as UserIcon, LogOut, Fingerprint, BellRing, Send } from "lucide-react";
 import AnimatedPresence from "./ui/AnimatedPresence";
+import API from "../services/api";
+import { useToast } from "./ui/ToastProvider";
 
 export default function SettingsDrawer({
   open,
@@ -11,6 +13,11 @@ export default function SettingsDrawer({
   setLightMode,
   onLogout,
 }) {
+  const toast = useToast();
+  const [digestEnabled, setDigestEnabled] = useState(true);
+  const [digestLoading, setDigestLoading] = useState(false);
+  const [sendingDigest, setSendingDigest] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     const handleEsc = (e) => {
@@ -19,6 +26,43 @@ export default function SettingsDrawer({
     window.addEventListener("keydown", handleEsc);
     return () => window.removeEventListener("keydown", handleEsc);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || user?.role !== "teacher") return;
+    setDigestLoading(true);
+    API.get("/reports/teacher/digest-preferences/")
+      .then((res) => {
+        if (typeof res.data?.weekly_digest_enabled === "boolean") {
+          setDigestEnabled(res.data.weekly_digest_enabled);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setDigestLoading(false));
+  }, [open, user?.role]);
+
+  const toggleDigest = async () => {
+    const next = !digestEnabled;
+    setDigestEnabled(next);
+    try {
+      await API.patch("/reports/teacher/digest-preferences/", { weekly_digest_enabled: next });
+      toast.success(next ? "Weekly at-risk digest enabled." : "Weekly at-risk digest paused.");
+    } catch {
+      setDigestEnabled(!next);
+      toast.error("Could not update digest preference.");
+    }
+  };
+
+  const sendTestDigest = async () => {
+    setSendingDigest(true);
+    try {
+      const res = await API.post("/reports/teacher/digest-send/");
+      toast.success(res.data?.message || "Weekly digest sent to your inbox.");
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Could not send digest.");
+    } finally {
+      setSendingDigest(false);
+    }
+  };
 
   const displayName = user?.full_name || user?.email?.split("@")[0] || "User";
   const passkeysCount = user?.webauthn_credentials?.length || 0;
@@ -64,7 +108,6 @@ export default function SettingsDrawer({
             boxShadow: "-18px 0 54px rgba(0, 0, 0, 0.45)",
           }}
         >
-          {/* Header */}
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "var(--text-primary)" }}>
@@ -152,6 +195,55 @@ export default function SettingsDrawer({
             </button>
           </div>
 
+          {/* Teacher Weekly At-Risk Digest (F11) */}
+          {user?.role === "teacher" && (
+            <div
+              style={{
+                background: "var(--glass-a)",
+                border: "1px solid var(--glass-border)",
+                borderRadius: 14,
+                padding: 16,
+                display: "flex",
+                flexDirection: "column",
+                gap: 12,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <BellRing size={16} color="var(--cyan)" />
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
+                      Weekly At-Risk Digest
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      Monday summary of students &lt;75%
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={digestEnabled}
+                  disabled={digestLoading}
+                  onClick={toggleDigest}
+                  className={digestEnabled ? "btn-primary" : "btn-secondary"}
+                  style={{ padding: "6px 12px", fontSize: 12 }}
+                >
+                  {digestEnabled ? "On" : "Off"}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={sendTestDigest}
+                disabled={sendingDigest}
+                className="btn-secondary"
+                style={{ width: "100%", justifyContent: "center", fontSize: 12.5, padding: "8px 12px" }}
+              >
+                <Send size={13} /> {sendingDigest ? "Sending…" : "Send Digest Email Now"}
+              </button>
+            </div>
+          )}
+
           {user?.role === "student" && (
             <div
               style={{
@@ -176,7 +268,7 @@ export default function SettingsDrawer({
             </div>
           )}
 
-          <div style={{ marginTop: "auto", paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+          <div style={{ marginTop: "auto", paddingTop: 12, borderTop: "1px solid var(--glass-border)" }}>
             <button
               type="button"
               onClick={() => {

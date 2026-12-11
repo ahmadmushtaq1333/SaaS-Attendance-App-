@@ -5,13 +5,27 @@ from django.utils import timezone
 from datetime import timedelta
 from .models import QRToken
 
-def get_or_create_active_token(session, interval=10):
+# Must stay >= QR_GRACE_SECONDS in views_marking.py so forced rotations
+# immediately invalidate photographed QR codes.
+FORCE_EXPIRE_OFFSET_SECONDS = 10
+
+
+def get_or_create_active_token(session, interval=10, force=False):
     """Returns the current active QR token, creating one if needed."""
-    token = session.qr_tokens.filter(expiry_time__gt=timezone.now()).first()
+    if getattr(session, "is_paused", False) or getattr(session, "deleted_at", None) is not None:
+        return None
+
+    now = timezone.now()
+    active_qs = session.qr_tokens.filter(expiry_time__gt=now)
+    if force:
+        active_qs.update(expiry_time=now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS))
+        active_qs = active_qs.none()
+
+    token = active_qs.order_by("-expiry_time").first()
     if not token:
         token = QRToken.objects.create(
             session=session,
-            expiry_time=timezone.now() + timedelta(seconds=interval)
+            expiry_time=now + timedelta(seconds=interval)
         )
     return token
 

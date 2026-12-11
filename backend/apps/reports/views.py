@@ -1,11 +1,69 @@
+from datetime import datetime, time, timedelta
+
+from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework import status
-from rest_framework.views import APIView
-from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from apps.courses.models import Course, Enrollment
-from apps.attendance.models import AttendanceSession, AttendanceRecord
-from .email_templates import get_tier_for_percentage, TIER_CONFIG
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsTeacher
+from apps.accounts.registration_number import derive_registration_number
+from apps.accounts.services.audit_service import AuditLogService
+from apps.attendance.models import AttendanceRecord, AttendanceSession
+from apps.courses.models import Course, CourseInstructor, Enrollment
 from shared.attendance_utils import calculate_attendance_percentage, calculate_attendance_safety
+from .email_templates import ATTENDANCE_THRESHOLD, TIER_CONFIG, get_tier_for_percentage
+from .models import NotificationLog, TeacherNotificationPreference
+from .services import (
+    COOLDOWN_HOURS,
+    compute_course_student_metrics,
+    get_recent_notified_student_ids,
+    notify_student_attendance,
+    send_teacher_digest_email,
+    send_tier_notification,
+)
+
+
+def _parse_date_bounds(request):
+    """Parses optional ?date_from=YYYY-MM-DD and ?date_to=YYYY-MM-DD in local timezone."""
+    current_tz = timezone.get_current_timezone()
+    date_from = None
+    date_to = None
+
+    raw_from = request.query_params.get("date_from")
+    if raw_from:
+        try:
+            d_from = datetime.strptime(raw_from, "%Y-%m-%d").date()
+            date_from = timezone.make_aware(datetime.combine(d_from, time.min), current_tz)
+        except ValueError:
+            pass
+
+    raw_to = request.query_params.get("date_to")
+    if raw_to:
+        try:
+            d_to = datetime.strptime(raw_to, "%Y-%m-%d").date()
+            date_to = timezone.make_aware(datetime.combine(d_to, time.max), current_tz)
+        except ValueError:
+            pass
+
+    return date_from, date_to
+
+
+def _instructor_display_name(user):
+    return user.full_name or user.email.split("@")[0]
+
+
+def _get_authorized_course(user, pk):
+    if user.is_staff or user.role == "admin":
+        return Course.objects.select_related(
+            "institution", "department", "section", "section__semester"
+        ).filter(id=pk).first()
+    if user.role == "teacher":
+        return Course.objects.select_related(
+            "institution", "department", "section", "section__semester"
+        ).filter(id=pk, course_instructors__instructor=user).first()
+    return None
 
 
 class CourseReportView(APIView):
@@ -20,106 +78,99 @@ class CourseReportView(APIView):
     def get(self, request, pk):
         user = request.user
 
-        # Flat 403 for students - prevents course-existence enumeration via 404 vs 403 distinction
-        if user.role == "student":
+        if user.role == "student" or (user.role not in ["admin", "teacher"] and not user.is_staff):
             return Response(
                 {"error": "You do not have permission to view this report"},
-                status=status.HTTP_403_FORBIDDEN
+                status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Immediate role verification to prevent unauthorized resource enumeration
-        if user.role not in ["admin", "teacher"] and not user.is_staff:
-            return Response(
-                {"error": "You do not have permission to view this report"},
-                status=status.HTTP_403_FORBIDDEN
-            )
+        course = _get_authorized_course(user, pk)
+        if not course:
+            msg = "Course not found" if (user.is_staff or user.role == "admin") else "Course not found or you do not have access to it"
+            return Response({"error": msg}, status=status.HTTP_404_NOT_FOUND)
 
-        # Admins can see any course; teachers only see their own
-        if user.is_staff or user.role == "admin":
-            try:
-                course = Course.objects.get(id=pk)
-            except Course.DoesNotExist:
-                return Response(
-                    {"error": "Course not found"},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-        elif user.role == "teacher":
-            try:
-                course = Course.objects.get(
-                    id=pk,
-                    course_instructors__instructor=user
-                )
-            except Course.DoesNotExist:
-                return Response(
-                    {"error": "Course not found or you do not have access to it"},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-        else:
-            return Response(
-                {"error": "You do not have permission to view this report"},
-                status=status.HTTP_403_FORBIDDEN
-            )
+        date_from, date_to = _parse_date_bounds(request)
+        sessions, enrollments, attendance_set, session_present_counts, total_sessions = compute_course_student_metrics(
+            course, date_from=date_from, date_to=date_to
+        )
 
-        # Sessions for this course
-        sessions = list(AttendanceSession.objects.filter(
-            course=course
-        ).order_by("start_time").only("id", "start_time", "course_id", "is_replicated"))
-        total_sessions = len(sessions)
-        session_list = [
-            {
+        enrolled_total = len(enrollments)
+        session_list = []
+        for i, s in enumerate(sessions):
+            p_count = session_present_counts.get(s.id, 0)
+            rate = calculate_attendance_percentage(p_count, enrolled_total) if enrolled_total > 0 else 0.0
+            session_list.append({
                 "id": s.id,
                 "session_number": i + 1,
                 "start_time": s.start_time,
+                "topic": s.topic,
                 "is_replicated": s.is_replicated,
-            }
-            for i, s in enumerate(sessions)
-        ]
+                "present_count": p_count,
+                "attendance_rate": rate,
+            })
 
-        # All enrollments for this course, sorted by student email (reg number order)
-        enrollments = list(Enrollment.objects.filter(
-            course=course
-        ).select_related("student").order_by("student__email"))
-
-        # Fetch all attendance records at once for O(n) performance
-        records = AttendanceRecord.objects.filter(
-            session__course=course
-        ).values_list("enrollment_id", "session_id")
-
-        attendance_set = set(records)
+        # Latest notification timestamp per student in this course
+        student_ids = [enr.student_id for enr in enrollments]
+        last_notified_map = {}
+        for sid, sent_at in (
+            NotificationLog.objects.filter(course=course, student_id__in=student_ids, status__in=("sent", "queued"))
+            .order_by("student_id", "-sent_at")
+            .values_list("student_id", "sent_at")
+        ):
+            if sid not in last_notified_map:
+                last_notified_map[sid] = sent_at.isoformat()
 
         students_report = []
         defaulters_list = []
 
         for enrollment in enrollments:
             student = enrollment.student
-
             student_sessions = {}
             attended_count = 0
             for session in sessions:
                 is_present = (enrollment.id, session.id) in attendance_set
-                student_sessions[str(session.id)] = is_present   # str key for JSON safety
+                student_sessions[str(session.id)] = is_present
                 if is_present:
                     attended_count += 1
 
-            attendance_percentage = calculate_attendance_percentage(attended_count, total_sessions)
+            safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+            pct = safety["attendance_percentage"]
+            reg_no = student.registration_number or derive_registration_number(student.email)
+            tier = get_tier_for_percentage(pct) if total_sessions > 0 else None
 
             student_data = {
                 "id": student.id,
                 "email": student.email,
                 "full_name": student.full_name,
+                "registration_number": reg_no,
                 "attended_count": attended_count,
-                "attendance_percentage": attendance_percentage,
+                "attendance_percentage": pct,
+                "safe_to_miss": safety["safe_to_miss"],
+                "needed_to_recover": safety["needed_to_recover"],
+                "safety_status": safety["status"],
+                "last_notified_at": last_notified_map.get(student.id),
                 "sessions": student_sessions,
+                "tier": tier,
             }
-
-            student_data["tier"] = get_tier_for_percentage(attendance_percentage)
             students_report.append(student_data)
 
-            if student_data["tier"]:
+            if tier:
                 defaulters_list.append(student_data)
 
+        instructor_names = [
+            ci.instructor.full_name or ci.instructor.email.split("@")[0]
+            for ci in CourseInstructor.objects.filter(course=course).select_related("instructor")
+        ]
+
         return Response({
+            "course_id": course.id,
             "course_name": course.name,
+            "institution_name": course.institution.name if course.institution else None,
+            "department_name": course.department.name if course.department else None,
+            "semester_name": course.section.semester.number if course.section and course.section.semester else None,
+            "section_name": course.section.name if course.section else None,
+            "instructor_names": instructor_names,
+            "threshold": ATTENDANCE_THRESHOLD,
             "total_sessions": total_sessions,
             "session_list": session_list,
             "students": students_report,
@@ -127,11 +178,211 @@ class CourseReportView(APIView):
         })
 
 
+class TeacherOverviewView(APIView):
+    """
+    Real aggregated telemetry for the Teacher Dashboard Overview tab.
+    GET /api/reports/teacher/overview/
+    """
+    permission_classes = [IsAuthenticated, IsTeacher]
+
+    def get(self, request):
+        user = request.user
+        now = timezone.now()
+        week_ago = now - timedelta(days=7)
+
+        courses = list(
+            Course.objects.filter(course_instructors__instructor=user)
+            .select_related("institution", "department", "section", "section__semester")
+            .distinct()
+        )
+
+        # Active live session (if any)
+        active_sess = (
+            AttendanceSession.objects.filter(
+                course__course_instructors__instructor=user,
+                is_replicated=False,
+                expiry_time__gt=now,
+            )
+            .select_related("course")
+            .order_by("-start_time")
+            .first()
+        )
+        active_session_data = None
+        if active_sess:
+            active_session_data = {
+                "id": active_sess.id,
+                "course": active_sess.course_id,
+                "course_name": active_sess.course.name,
+                "topic": active_sess.topic,
+                "is_paused": active_sess.is_paused,
+                "start_time": active_sess.start_time.isoformat(),
+                "expiry_time": active_sess.expiry_time.isoformat(),
+            }
+
+        sessions_this_week = AttendanceSession.objects.filter(
+            course__course_instructors__instructor=user,
+            start_time__gte=week_ago,
+        ).distinct().count()
+
+        total_sessions = 0
+        at_risk_student_ids = set()
+        at_risk_rows = []
+        course_summaries = []
+
+        for course in courses:
+            sessions, enrollments, attendance_set, session_present_counts, c_total = compute_course_student_metrics(course)
+            total_sessions += c_total
+            enrolled_count = len(enrollments)
+
+            # Last 7 session attendance rates for genuine sparkline telemetry
+            recent_rates = [
+                calculate_attendance_percentage(session_present_counts.get(s.id, 0), enrolled_count)
+                if enrolled_count > 0 else 0.0
+                for s in sessions[-7:]
+            ]
+
+            c_at_risk = 0
+            pct_sum = 0.0
+            for enr in enrollments:
+                attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
+                pct = calculate_attendance_percentage(attended, c_total)
+                pct_sum += pct
+                tier = get_tier_for_percentage(pct) if c_total > 0 else None
+                if tier:
+                    c_at_risk += 1
+                    at_risk_student_ids.add(enr.student_id)
+                    st = enr.student
+                    at_risk_rows.append({
+                        "student_id": st.id,
+                        "full_name": st.full_name,
+                        "email": st.email,
+                        "registration_number": st.registration_number or derive_registration_number(st.email),
+                        "course_id": course.id,
+                        "course_name": course.name,
+                        "attended_count": attended,
+                        "total_sessions": c_total,
+                        "attendance_percentage": pct,
+                        "tier": tier,
+                    })
+
+            avg_attendance = round(pct_sum / enrolled_count, 1) if (enrolled_count > 0 and c_total > 0) else 0.0
+            course_summaries.append({
+                "id": course.id,
+                "name": course.name,
+                "institution": course.institution.name if course.institution else None,
+                "department": course.department.name if course.department else None,
+                "section_name": course.section.name if course.section else None,
+                "semester_name": course.section.semester.number if course.section and course.section.semester else None,
+                "enrolled_count": enrolled_count,
+                "total_sessions": c_total,
+                "average_attendance": avg_attendance,
+                "at_risk_count": c_at_risk,
+                "recent_rates": recent_rates,
+            })
+
+        at_risk_rows.sort(key=lambda r: (r["attendance_percentage"], r["email"]))
+
+        return Response({
+            "courses_count": len(courses),
+            "sessions_this_week": sessions_this_week,
+            "total_sessions": total_sessions,
+            "at_risk_count": len(at_risk_student_ids),
+            "active_session": active_session_data,
+            "top_at_risk": at_risk_rows[:8],
+            "course_summaries": course_summaries,
+        })
+
+
+class StudentCourseProfileView(APIView):
+    """
+    Student 360 profile for a specific course (timeline, safety metrics, notice logs).
+    GET /api/reports/course/<int:pk>/student/<int:student_id>/
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, student_id):
+        user = request.user
+        if user.role == "student" or (user.role not in ["admin", "teacher"] and not user.is_staff):
+            return Response({"error": "Permission denied"}, status=status.HTTP_403_FORBIDDEN)
+
+        course = _get_authorized_course(user, pk)
+        if not course:
+            return Response({"error": "Course not found or access denied"}, status=status.HTTP_404_NOT_FOUND)
+
+        enrollment = Enrollment.objects.select_related("student").filter(
+            course=course, student_id=student_id
+        ).first()
+        if not enrollment:
+            return Response({"error": "Student is not enrolled in this course."}, status=status.HTTP_404_NOT_FOUND)
+
+        student = enrollment.student
+        sessions = list(AttendanceSession.objects.filter(course=course).order_by("start_time", "id"))
+        records_by_session = {
+            r.session_id: r
+            for r in AttendanceRecord.objects.filter(enrollment=enrollment, session__in=sessions)
+        }
+
+        session_log = []
+        attended_count = 0
+        for i, sess in enumerate(sessions):
+            rec = records_by_session.get(sess.id)
+            present = rec is not None
+            if present:
+                attended_count += 1
+            session_log.append({
+                "session_id": sess.id,
+                "session_number": i + 1,
+                "start_time": sess.start_time.isoformat(),
+                "topic": sess.topic,
+                "is_replicated": sess.is_replicated,
+                "present": present,
+                "marked_at": rec.timestamp.isoformat() if rec else None,
+            })
+
+        total_sessions = len(sessions)
+        safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+        tier = get_tier_for_percentage(safety["attendance_percentage"]) if total_sessions > 0 else None
+
+        logs = [
+            {
+                "id": log.id,
+                "tier": log.tier,
+                "status": log.status,
+                "custom_note": log.custom_note,
+                "sent_at": log.sent_at.isoformat(),
+                "sent_by": log.sent_by.full_name or log.sent_by.email if log.sent_by else "System",
+            }
+            for log in NotificationLog.objects.filter(course=course, student=student).select_related("sent_by")[:10]
+        ]
+
+        return Response({
+            "course_id": course.id,
+            "course_name": course.name,
+            "threshold": ATTENDANCE_THRESHOLD,
+            "student": {
+                "id": student.id,
+                "email": student.email,
+                "full_name": student.full_name,
+                "registration_number": student.registration_number or derive_registration_number(student.email),
+            },
+            "total_sessions": total_sessions,
+            "attended_count": attended_count,
+            "attendance_percentage": safety["attendance_percentage"],
+            "tier": tier,
+            "safe_to_miss": safety["safe_to_miss"],
+            "needed_to_recover": safety["needed_to_recover"],
+            "safety_status": safety["status"],
+            "safety_message": safety["message"],
+            "session_log": session_log,
+            "notification_logs": logs,
+        })
+
+
 class BulkNotifyTierView(APIView):
     """
-    Sends a generic bulk email to all students in a specific attendance tier for a course.
+    Sends attendance warning emails to students in a specific attendance tier for a course.
     POST /api/reports/notify-tier/
-    Payload: { "course_id": 1, "tier": "CRITICAL" }
+    Payload: { "course_id": 1, "tier": "CRITICAL", "custom_note": "...", "student_ids": [...], "force": false }
     """
     permission_classes = [IsAuthenticated]
 
@@ -139,6 +390,9 @@ class BulkNotifyTierView(APIView):
         user = request.user
         course_id = request.data.get("course_id")
         tier = request.data.get("tier")
+        custom_note = str(request.data.get("custom_note") or "").strip()[:500]
+        raw_student_ids = request.data.get("student_ids")
+        force = bool(request.data.get("force", False))
 
         if not course_id or not tier:
             return Response({"error": "course_id and tier are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -146,67 +400,134 @@ class BulkNotifyTierView(APIView):
         if tier not in TIER_CONFIG:
             return Response({"error": f"Invalid tier: {tier}"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 1. Authorise
         if user.role not in ["admin", "teacher"] and not user.is_staff:
             return Response({"error": "Permission denied"}, status=status.HTTP_403_FORBIDDEN)
 
-        try:
-            if user.role == "teacher":
-                course = Course.objects.get(id=course_id, course_instructors__instructor=user)
-            else:
-                course = Course.objects.get(id=course_id)
-        except Course.DoesNotExist:
+        course = _get_authorized_course(user, course_id)
+        if not course:
             return Response({"error": "Course not found or access denied"}, status=status.HTTP_404_NOT_FOUND)
 
-        from apps.reports.services import get_students_in_tier, send_tier_notification
-        
-        sessions = AttendanceSession.objects.filter(course=course)
-        total_sessions = sessions.count()
-
+        sessions, enrollments, attendance_set, _, total_sessions = compute_course_student_metrics(course)
         if total_sessions == 0:
             return Response({"error": "No sessions recorded for this course yet."}, status=status.HTTP_400_BAD_REQUEST)
 
-        target_student_emails = get_students_in_tier(course, tier)
+        filter_ids = set(raw_student_ids) if isinstance(raw_student_ids, list) and len(raw_student_ids) > 0 else None
+        tier_students = []
+        for enr in enrollments:
+            if filter_ids is not None and enr.student_id not in filter_ids:
+                continue
+            attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
+            pct = calculate_attendance_percentage(attended, total_sessions)
+            if get_tier_for_percentage(pct) == tier:
+                tier_students.append(enr.student)
 
-        if not target_student_emails:
-            return Response({"message": f"No students found in the {tier} tier."}, status=status.HTTP_200_OK)
+        if not tier_students:
+            return Response({
+                "message": f"No students found in the {tier} tier.",
+                "notified": [],
+                "skipped_cooldown": [],
+            }, status=status.HTTP_200_OK)
 
-        # Feature 8.2: Async Task Queue (Celery + Redis)
-        # Offloads email dispatch from the HTTP cycle with automatic sync fallback
+        recent_map = get_recent_notified_student_ids(course, [s.id for s in tier_students], hours=COOLDOWN_HOURS)
+        eligible_students = []
+        skipped_cooldown = []
+        for st in tier_students:
+            if not force and st.id in recent_map:
+                skipped_cooldown.append({
+                    "id": st.id,
+                    "email": st.email,
+                    "last_sent_at": recent_map[st.id].isoformat(),
+                })
+            else:
+                eligible_students.append(st)
+
+        if not eligible_students:
+            return Response(
+                {
+                    "error": f"All {len(skipped_cooldown)} student(s) in {tier} were already notified within the last {COOLDOWN_HOURS} hours.",
+                    "notified": [],
+                    "skipped_cooldown": skipped_cooldown,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        target_emails = [s.email for s in eligible_students]
+        instructor_name = _instructor_display_name(user)
+
+        logs = NotificationLog.objects.bulk_create([
+            NotificationLog(
+                course=course,
+                student=st,
+                sent_by=user,
+                tier=tier,
+                custom_note=custom_note,
+                status="queued",
+            )
+            for st in eligible_students
+        ])
+        log_ids = [lg.id for lg in logs]
+
         task_id = None
         try:
             from .tasks import send_tier_notification_async
-            task = send_tier_notification_async.delay(course.id, tier, target_student_emails)
+            task = send_tier_notification_async.delay(
+                course.id,
+                tier,
+                target_emails,
+                custom_note=custom_note,
+                instructor_name=instructor_name,
+                log_ids=log_ids,
+            )
             task_id = str(task.id)
+            NotificationLog.objects.filter(id__in=log_ids).update(task_id=task_id)
         except Exception:
             try:
-                send_tier_notification(course, tier, target_student_emails)
+                send_tier_notification(
+                    course,
+                    tier,
+                    target_emails,
+                    custom_note=custom_note,
+                    instructor_name=instructor_name,
+                )
                 task_id = "sync_fallback"
+                NotificationLog.objects.filter(id__in=log_ids).update(status="sent", task_id=task_id)
             except Exception as e:
+                NotificationLog.objects.filter(id__in=log_ids).update(status="failed")
                 return Response({"error": f"Failed to send email: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+        AuditLogService.log(
+            actor=user,
+            action="tier_notified",
+            target_type="Course",
+            target_id=course.id,
+            target_label=f"{course.name} · {tier} ({len(target_emails)} notified)",
+            institution=course.institution,
+            metadata={"tier": tier, "notified_count": len(target_emails), "skipped_cooldown": len(skipped_cooldown)},
+        )
+
         return Response({
-            "message": f"Successfully notified {len(target_student_emails)} students in the {tier} tier.",
+            "message": f"Queued warnings for {len(target_emails)} student(s) in {tier}.",
             "task_id": task_id,
-            "notified": target_student_emails,  # lets the frontend mark per-row "✓ sent"
+            "notified": target_emails,
+            "skipped_cooldown": skipped_cooldown,
         })
 
 
 class NotifyStudentView(APIView):
     """
-    Re-sends an attendance warning email to a single student on demand.
+    Sends an attendance warning email to a single student on demand.
     POST /api/reports/notify-student/
-    Payload: { "course_id": 1, "student_id": 42 }
+    Payload: { "course_id": 1, "student_id": 42, "custom_note": "...", "force": false }
     """
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        from django.contrib.auth import get_user_model
         User = get_user_model()
-
         user = request.user
         course_id = request.data.get("course_id")
         student_id = request.data.get("student_id")
+        custom_note = str(request.data.get("custom_note") or "").strip()[:500]
+        force = bool(request.data.get("force", False))
 
         if not course_id or not student_id:
             return Response({"error": "course_id and student_id are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -214,38 +535,86 @@ class NotifyStudentView(APIView):
         if user.role not in ["admin", "teacher"] and not user.is_staff:
             return Response({"error": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
-        # Authorise course access
-        try:
-            if user.role == "teacher":
-                course = Course.objects.get(id=course_id, course_instructors__instructor=user)
-            else:
-                course = Course.objects.get(id=course_id)
-        except Course.DoesNotExist:
+        course = _get_authorized_course(user, course_id)
+        if not course:
             return Response({"error": "Course not found or access denied."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Resolve student
         try:
             student = User.objects.get(id=student_id, role="student")
         except User.DoesNotExist:
             return Response({"error": "Student not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Feature 8.2: Async Task Queue (Celery + Redis)
+        if not force:
+            recent = get_recent_notified_student_ids(course, [student.id], hours=COOLDOWN_HOURS)
+            if student.id in recent:
+                return Response(
+                    {
+                        "error": f"{student.email} was already notified within the last {COOLDOWN_HOURS} hours.",
+                        "last_sent_at": recent[student.id].isoformat(),
+                        "cooldown_hours": COOLDOWN_HOURS,
+                    },
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+
+        # Determine current tier for logging
+        sessions = AttendanceSession.objects.filter(course=course)
+        total_sessions = sessions.count()
+        enrollment = Enrollment.objects.filter(student=student, course=course).first()
+        if not enrollment:
+            return Response({"error": "Student is not enrolled in this course."}, status=status.HTTP_404_NOT_FOUND)
+        if total_sessions == 0:
+            return Response({"error": "No sessions recorded for this course yet."}, status=status.HTTP_400_BAD_REQUEST)
+
+        attended = AttendanceRecord.objects.filter(enrollment=enrollment, session__deleted_at__isnull=True).count()
+        pct = calculate_attendance_percentage(attended, total_sessions)
+        tier = get_tier_for_percentage(pct)
+        if not tier:
+            return Response({"error": "Student is currently at or above the 75% attendance threshold."}, status=status.HTTP_400_BAD_REQUEST)
+
+        instructor_name = _instructor_display_name(user)
+        log = NotificationLog.objects.create(
+            course=course,
+            student=student,
+            sent_by=user,
+            tier=tier,
+            custom_note=custom_note,
+            status="queued",
+        )
+
         task_id = None
         try:
             from .tasks import notify_student_attendance_async
-            task = notify_student_attendance_async.delay(course.id, student.id)
+            task = notify_student_attendance_async.delay(
+                course.id,
+                student.id,
+                custom_note=custom_note,
+                instructor_name=instructor_name,
+                log_id=log.id,
+            )
             task_id = str(task.id)
+            log.task_id = task_id
+            log.save(update_fields=["task_id"])
         except Exception:
-            from apps.reports.services import notify_student_attendance
             try:
-                tier = notify_student_attendance(course, student)
+                notify_student_attendance(
+                    course,
+                    student,
+                    custom_note=custom_note,
+                    instructor_name=instructor_name,
+                )
                 task_id = "sync_fallback"
+                log.status = "sent"
+                log.task_id = task_id
+                log.save(update_fields=["status", "task_id"])
             except Exception as e:
+                log.status = "failed"
+                log.save(update_fields=["status"])
                 return Response({"error": f"Failed to send email: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         return Response({
             "message": f"Notice queued for {student.email}.",
             "task_id": task_id,
+            "sent_at": log.sent_at.isoformat(),
         })
 
 
@@ -293,8 +662,7 @@ class AsyncTaskStatusView(APIView):
                 pass
 
             return Response(response_data)
-        except Exception as exc:
-            # Resilient fallback if Redis backend is temporarily offline
+        except Exception:
             return Response({
                 "task_id": task_id,
                 "status": "PENDING",
@@ -303,11 +671,54 @@ class AsyncTaskStatusView(APIView):
             })
 
 
+class TeacherDigestPreferenceView(APIView):
+    """GET/PATCH weekly at-risk digest settings for the authenticated teacher."""
+
+    permission_classes = [IsAuthenticated, IsTeacher]
+
+    def get(self, request):
+        pref, _ = TeacherNotificationPreference.objects.get_or_create(teacher=request.user)
+        return Response({
+            "weekly_digest_enabled": pref.weekly_digest_enabled,
+            "last_digest_sent_at": pref.last_digest_sent_at.isoformat() if pref.last_digest_sent_at else None,
+        })
+
+    def patch(self, request):
+        pref, _ = TeacherNotificationPreference.objects.get_or_create(teacher=request.user)
+        if "weekly_digest_enabled" in request.data:
+            pref.weekly_digest_enabled = bool(request.data.get("weekly_digest_enabled"))
+            pref.save(update_fields=["weekly_digest_enabled", "updated_at"])
+        return Response({
+            "weekly_digest_enabled": pref.weekly_digest_enabled,
+            "last_digest_sent_at": pref.last_digest_sent_at.isoformat() if pref.last_digest_sent_at else None,
+        })
+
+
+class TeacherDigestSendView(APIView):
+    """Triggers an on-demand weekly at-risk digest email to the requesting teacher."""
+
+    permission_classes = [IsAuthenticated, IsTeacher]
+
+    def post(self, request):
+        try:
+            courses_count = send_teacher_digest_email(request.user)
+            if courses_count == 0:
+                return Response({"error": "No assigned courses to summarize."}, status=status.HTTP_400_BAD_REQUEST)
+            pref, _ = TeacherNotificationPreference.objects.get_or_create(teacher=request.user)
+            pref.last_digest_sent_at = timezone.now()
+            pref.save(update_fields=["last_digest_sent_at", "updated_at"])
+            return Response({
+                "message": f"Digest sent to {request.user.email} covering {courses_count} course(s).",
+                "last_digest_sent_at": pref.last_digest_sent_at.isoformat(),
+            })
+        except Exception as exc:
+            return Response({"error": f"Failed to send digest: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
 
 class StudentAttendanceReportView(APIView):
     """
     Student self-attendance report.
-    GET /api/reports/student/           -> summary for all enrolled courses
+    GET /api/reports/student/             -> summary for all enrolled courses
     GET /api/reports/student/course/<pk>/ -> session-by-session detail for one course
     """
     permission_classes = [IsAuthenticated]
@@ -316,7 +727,7 @@ class StudentAttendanceReportView(APIView):
         if request.user.role != "student":
             return Response(
                 {"error": "This endpoint is for students only."},
-                status=status.HTTP_403_FORBIDDEN
+                status=status.HTTP_403_FORBIDDEN,
             )
         return None
 
@@ -335,10 +746,11 @@ class StudentAttendanceReportView(APIView):
             total_sessions = sessions.count()
 
             attended_count = AttendanceRecord.objects.filter(
-                enrollment=enrollment
+                enrollment=enrollment,
+                session__deleted_at__isnull=True,
             ).count()
 
-            safety = calculate_attendance_safety(attended_count, total_sessions)
+            safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
 
             summary.append({
                 "course_id": course.id,
@@ -347,7 +759,7 @@ class StudentAttendanceReportView(APIView):
                 "total_sessions": total_sessions,
                 "attended_count": attended_count,
                 "attendance_percentage": safety["attendance_percentage"],
-                "is_at_risk": safety["attendance_percentage"] < 75.0 and total_sessions > 0,
+                "is_at_risk": safety["attendance_percentage"] < ATTENDANCE_THRESHOLD and total_sessions > 0,
                 "safe_to_miss": safety["safe_to_miss"],
                 "needed_to_recover": safety["needed_to_recover"],
                 "safety_status": safety["status"],
@@ -369,7 +781,7 @@ class StudentCourseDetailView(APIView):
         if student.role != "student":
             return Response(
                 {"error": "This endpoint is for students only."},
-                status=status.HTTP_403_FORBIDDEN
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         try:
@@ -379,15 +791,17 @@ class StudentCourseDetailView(APIView):
         except Enrollment.DoesNotExist:
             return Response(
                 {"error": "You are not enrolled in this course."},
-                status=status.HTTP_404_NOT_FOUND
+                status=status.HTTP_404_NOT_FOUND,
             )
 
         course = enrollment.course
         sessions = AttendanceSession.objects.filter(course=course).order_by("start_time")
 
-        # Fetch this student's records in one query
         attended_session_ids = set(
-            AttendanceRecord.objects.filter(enrollment=enrollment).values_list("session_id", flat=True)
+            AttendanceRecord.objects.filter(
+                enrollment=enrollment,
+                session__deleted_at__isnull=True,
+            ).values_list("session_id", flat=True)
         )
 
         session_log = []
@@ -402,7 +816,7 @@ class StudentCourseDetailView(APIView):
 
         total_sessions = sessions.count()
         attended_count = len(attended_session_ids)
-        safety = calculate_attendance_safety(attended_count, total_sessions)
+        safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
 
         return Response({
             "course_id": course.id,
@@ -411,7 +825,7 @@ class StudentCourseDetailView(APIView):
             "total_sessions": total_sessions,
             "attended_count": attended_count,
             "attendance_percentage": safety["attendance_percentage"],
-            "is_at_risk": safety["attendance_percentage"] < 75.0 and total_sessions > 0,
+            "is_at_risk": safety["attendance_percentage"] < ATTENDANCE_THRESHOLD and total_sessions > 0,
             "safe_to_miss": safety["safe_to_miss"],
             "needed_to_recover": safety["needed_to_recover"],
             "safety_status": safety["status"],

@@ -1,51 +1,170 @@
-from django.core.mail import EmailMultiAlternatives
-from django.conf import settings
-from apps.reports.email_templates import get_tier_for_percentage, get_bulk_tier_email
-from apps.attendance.models import AttendanceSession, AttendanceRecord
-from apps.courses.models import Enrollment
-from shared.attendance_utils import calculate_attendance_percentage
+from datetime import timedelta
 
-def send_tier_notification(course, tier, target_student_emails):
-    """Sends a warning email to a specific list of students."""
+from django.conf import settings
+from django.core.mail import EmailMultiAlternatives
+from django.utils import timezone
+
+from apps.attendance.models import AttendanceRecord, AttendanceSession
+from apps.courses.models import Course, Enrollment
+from apps.reports.email_templates import (
+    ATTENDANCE_THRESHOLD,
+    get_bulk_tier_email,
+    get_teacher_weekly_digest_email,
+    get_tier_for_percentage,
+)
+from apps.reports.models import NotificationLog
+from shared.attendance_utils import calculate_attendance_percentage, calculate_attendance_safety
+
+COOLDOWN_HOURS = 24
+
+
+def compute_course_student_metrics(course, date_from=None, date_to=None):
+    """
+    Computes session list, per-student attendance matrix, and tier classification
+    for a course in O(N) DB queries. Excludes soft-deleted sessions automatically.
+    """
+    sessions_qs = AttendanceSession.objects.filter(course=course).order_by("start_time", "id")
+    if date_from is not None:
+        sessions_qs = sessions_qs.filter(start_time__gte=date_from)
+    if date_to is not None:
+        sessions_qs = sessions_qs.filter(start_time__lte=date_to)
+
+    sessions = list(sessions_qs.only("id", "start_time", "course_id", "is_replicated", "topic"))
+    total_sessions = len(sessions)
+
+    enrollments = list(
+        Enrollment.objects.filter(course=course)
+        .select_related("student")
+        .order_by("student__email")
+    )
+    session_ids = [s.id for s in sessions]
+    records = AttendanceRecord.objects.filter(
+        session_id__in=session_ids
+    ).values_list("enrollment_id", "session_id")
+    attendance_set = set(records)
+
+    # Tally present counts per session as well
+    session_present_counts = {}
+    for _, sess_id in attendance_set:
+        session_present_counts[sess_id] = session_present_counts.get(sess_id, 0) + 1
+
+    return sessions, enrollments, attendance_set, session_present_counts, total_sessions
+
+
+def get_students_in_tier(course, tier):
+    """Returns a list of emails of students in the specified attendance tier."""
+    sessions, enrollments, attendance_set, _, total_sessions = compute_course_student_metrics(course)
+    if total_sessions == 0:
+        return []
+
+    target_student_emails = []
+    for enrollment in enrollments:
+        attended_count = sum(1 for session in sessions if (enrollment.id, session.id) in attendance_set)
+        pct = calculate_attendance_percentage(attended_count, total_sessions)
+        if get_tier_for_percentage(pct) == tier:
+            target_student_emails.append(enrollment.student.email)
+    return target_student_emails
+
+
+def get_student_stats_map(course, emails):
+    """Returns {email: {attendance_percentage, attended_count, total_sessions, needed_to_recover}}."""
+    sessions, enrollments, attendance_set, _, total_sessions = compute_course_student_metrics(course)
+    email_set = set(emails)
+    result = {}
+    for enr in enrollments:
+        if enr.student.email not in email_set:
+            continue
+        attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
+        safety = calculate_attendance_safety(attended, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+        result[enr.student.email] = {
+            "attendance_percentage": safety["attendance_percentage"],
+            "attended_count": attended,
+            "total_sessions": total_sessions,
+            "needed_to_recover": safety["needed_to_recover"],
+        }
+    return result
+
+
+def get_recent_notified_student_ids(course, student_ids, hours=COOLDOWN_HOURS):
+    """Returns {student_id: latest_sent_at} for notices sent within `hours`."""
+    cutoff = timezone.now() - timedelta(hours=hours)
+    recent_map = {}
+    logs = (
+        NotificationLog.objects.filter(
+            course=course,
+            student_id__in=student_ids,
+            status__in=("sent", "queued"),
+            sent_at__gte=cutoff,
+        )
+        .order_by("student_id", "-sent_at")
+        .values_list("student_id", "sent_at")
+    )
+    for sid, sent_at in logs:
+        if sid not in recent_map:
+            recent_map[sid] = sent_at
+    return recent_map
+
+
+def send_tier_notification(
+    course,
+    tier,
+    target_student_emails,
+    custom_note="",
+    instructor_name=None,
+    include_student_stats=True,
+):
+    """Sends warning emails to a specific list of students."""
     if not target_student_emails:
         return 0
 
-    subject, plain_body, html_body = get_bulk_tier_email(course.name, tier)
+    institution_name = course.institution.name if course.institution_id else None
+    from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@quorum.com")
+    stats_map = get_student_stats_map(course, target_student_emails) if include_student_stats else {}
+
+    # Send personalised email per student when stats or small batches apply; falls back cleanly to single BCC if >100
+    if len(target_student_emails) <= 100 and stats_map:
+        sent = 0
+        for email in target_student_emails:
+            subject, plain_body, html_body = get_bulk_tier_email(
+                course.name,
+                tier,
+                institution_name=institution_name,
+                instructor_name=instructor_name,
+                custom_note=custom_note,
+                student_stats=stats_map.get(email),
+            )
+            msg = EmailMultiAlternatives(
+                subject=subject,
+                body=plain_body,
+                from_email=from_email,
+                to=[email],
+            )
+            msg.attach_alternative(html_body, "text/html")
+            msg.send(fail_silently=False)
+            sent += 1
+        return sent
+
+    subject, plain_body, html_body = get_bulk_tier_email(
+        course.name,
+        tier,
+        institution_name=institution_name,
+        instructor_name=instructor_name,
+        custom_note=custom_note,
+    )
     msg = EmailMultiAlternatives(
         subject=subject,
         body=plain_body,
-        from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@quorum.com"),
-        to=[getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@quorum.com")],
+        from_email=from_email,
+        to=[from_email],
         bcc=target_student_emails,
     )
     msg.attach_alternative(html_body, "text/html")
     msg.send(fail_silently=False)
     return len(target_student_emails)
 
-def get_students_in_tier(course, tier):
-    """Returns a list of emails of students in the specified attendance tier."""
-    sessions = AttendanceSession.objects.filter(course=course)
-    total_sessions = sessions.count()
-    if total_sessions == 0:
-        return []
 
-    enrollments = Enrollment.objects.filter(course=course).select_related("student")
-    records = set(AttendanceRecord.objects.filter(session__course=course).values_list("enrollment_id", "session_id"))
-
-    target_student_emails = []
-    for enrollment in enrollments:
-        student = enrollment.student
-        attended_count = sum(1 for session in sessions if (enrollment.id, session.id) in records)
-        attendance_percentage = calculate_attendance_percentage(attended_count, total_sessions)
-        
-        calculated_tier = get_tier_for_percentage(attendance_percentage)
-        if calculated_tier == tier:
-            target_student_emails.append(student.email)
-            
-    return target_student_emails
-
-def notify_student_attendance(course, student):
-    """Calculates a single student's attendance tier and sends an email if necessary."""
+def notify_student_attendance(course, student, custom_note="", instructor_name=None):
+    """Calculates a single student's attendance tier and sends an email if below 75%."""
     sessions = AttendanceSession.objects.filter(course=course)
     total_sessions = sessions.count()
     if total_sessions == 0:
@@ -56,12 +175,26 @@ def notify_student_attendance(course, student):
     except Enrollment.DoesNotExist:
         return None
 
-    attended = AttendanceRecord.objects.filter(enrollment=enrollment).count()
-    attendance_pct = calculate_attendance_percentage(attended, total_sessions)
+    attended = AttendanceRecord.objects.filter(enrollment=enrollment, session__deleted_at__isnull=True).count()
+    safety = calculate_attendance_safety(attended, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+    attendance_pct = safety["attendance_percentage"]
     tier = get_tier_for_percentage(attendance_pct)
 
     if tier:
-        subject, plain_body, html_body = get_bulk_tier_email(course.name, tier)
+        institution_name = course.institution.name if course.institution_id else None
+        subject, plain_body, html_body = get_bulk_tier_email(
+            course.name,
+            tier,
+            institution_name=institution_name,
+            instructor_name=instructor_name,
+            custom_note=custom_note,
+            student_stats={
+                "attendance_percentage": attendance_pct,
+                "attended_count": attended,
+                "total_sessions": total_sessions,
+                "needed_to_recover": safety["needed_to_recover"],
+            },
+        )
         msg = EmailMultiAlternatives(
             subject=subject,
             body=plain_body,
@@ -70,5 +203,67 @@ def notify_student_attendance(course, student):
         )
         msg.attach_alternative(html_body, "text/html")
         msg.send(fail_silently=False)
-        
+
     return tier
+
+
+def send_teacher_digest_email(teacher):
+    """Builds and sends the weekly at-risk attendance digest to a teacher."""
+    courses = list(
+        Course.objects.filter(course_instructors__instructor=teacher)
+        .select_related("institution")
+        .distinct()
+    )
+    if not courses:
+        return 0
+
+    courses_summary = []
+    for course in courses:
+        sessions, enrollments, attendance_set, _, total_sessions = compute_course_student_metrics(course)
+        if total_sessions == 0 or not enrollments:
+            courses_summary.append({
+                "course_name": course.name,
+                "total_sessions": total_sessions,
+                "average_attendance": 0.0,
+                "at_risk_count": 0,
+                "critical_count": 0,
+            })
+            continue
+
+        pct_sum = 0.0
+        at_risk = 0
+        critical = 0
+        for enr in enrollments:
+            attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
+            pct = calculate_attendance_percentage(attended, total_sessions)
+            pct_sum += pct
+            tier = get_tier_for_percentage(pct)
+            if tier:
+                at_risk += 1
+            if tier == "CRITICAL":
+                critical += 1
+
+        courses_summary.append({
+            "course_name": course.name,
+            "total_sessions": total_sessions,
+            "average_attendance": round(pct_sum / len(enrollments), 1),
+            "at_risk_count": at_risk,
+            "critical_count": critical,
+        })
+
+    teacher_name = teacher.full_name or teacher.email.split("@")[0]
+    inst_name = teacher.institution.name if getattr(teacher, "institution", None) else None
+    subject, plain_body, html_body = get_teacher_weekly_digest_email(
+        teacher_name=teacher_name,
+        institution_name=inst_name,
+        courses_summary=courses_summary,
+    )
+    msg = EmailMultiAlternatives(
+        subject=subject,
+        body=plain_body,
+        from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@quorum.com"),
+        to=[teacher.email],
+    )
+    msg.attach_alternative(html_body, "text/html")
+    msg.send(fail_silently=False)
+    return len(courses_summary)

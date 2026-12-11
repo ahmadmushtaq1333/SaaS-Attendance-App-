@@ -16,6 +16,11 @@ class AdminAuditLog(models.Model):
         ("course_updated", "Course Updated"),
         ("course_deleted", "Course Deleted"),
         ("session_force_reset", "Session Force Reset"),
+        ("session_deleted", "Session Soft Deleted"),
+        ("session_restored", "Session Restored"),
+        ("session_stopped", "Session Ended"),
+        ("session_extended", "Session Extended"),
+        ("tier_notified", "Attendance Warning Sent"),
         ("attendance_override", "Attendance Override"),
     )
 

@@ -14,9 +14,9 @@ export function ToastProvider({ children }) {
   }, []);
 
   const pushToast = useCallback(
-    (message, type = "info", duration = 3400) => {
+    (message, type = "info", duration = 3400, action = null) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, message, type, closing: false }]);
+      setToasts((prev) => [...prev.slice(-3), { id, message, type, action, closing: false }]);
       if (duration > 0) {
         setTimeout(() => removeToast(id), duration);
       }
@@ -28,9 +28,9 @@ export function ToastProvider({ children }) {
   const api = useMemo(
     () => ({
       show: pushToast,
-      success: (msg, duration) => pushToast(msg, "success", duration),
-      error: (msg, duration) => pushToast(msg, "error", duration),
-      info: (msg, duration) => pushToast(msg, "info", duration),
+      success: (msg, duration, action) => pushToast(msg, "success", duration, action),
+      error: (msg, duration, action) => pushToast(msg, "error", duration, action),
+      info: (msg, duration, action) => pushToast(msg, "info", duration, action),
     }),
     [pushToast]
   );
@@ -83,6 +83,29 @@ export function ToastProvider({ children }) {
               <span style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)", flex: 1 }}>
                 {t.message}
               </span>
+              {t.action?.label && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    t.action.onClick?.();
+                    removeToast(t.id);
+                  }}
+                  style={{
+                    background: "var(--emerald-dim)",
+                    border: "1px solid rgba(79, 142, 247, 0.35)",
+                    color: "var(--emerald)",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    padding: "4px 10px",
+                    borderRadius: 7,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {t.action.label}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => removeToast(t.id)}

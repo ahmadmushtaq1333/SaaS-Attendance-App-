@@ -6,6 +6,7 @@ from .views_password import RequestPasswordResetView, ConfirmPasswordResetView
 from .views_device import RequestDeviceRebindView, ConfirmDeviceRebindView, ResetDeviceBindingView, ResetDailyDeviceLockView
 from .views_courses import UserCoursesView
 from .views_admin_stats import NotificationsView
+from .views_teacher import TeacherActivityView
 from .views_webauthn import (
     WebAuthnRegistrationChallengeView, WebAuthnRegistrationVerifyView,
     WebAuthnAuthenticationChallengeView, WebAuthnAuthenticationVerifyView,
@@ -19,6 +20,7 @@ urlpatterns = [
     path("me/", MeView.as_view(), name="user_me"),
     path("courses/", UserCoursesView.as_view(), name="user_courses"),
     path("notifications/", NotificationsView.as_view(), name="user_notifications"),
+    path("teacher-activity/", TeacherActivityView.as_view(), name="teacher_activity"),
     path("verify-email/", VerifyEmailView.as_view(), name="verify_email"),
     path("send-otp/", SendVerificationCodeView.as_view(), name="send_otp"),
     path("request-password-reset/", RequestPasswordResetView.as_view(), name="request_password_reset"),

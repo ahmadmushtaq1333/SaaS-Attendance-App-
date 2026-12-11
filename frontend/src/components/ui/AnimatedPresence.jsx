@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * Keeps children mounted long enough to play a smooth exit fade-out animation
@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
  */
 export default function AnimatedPresence({
   show,
-  duration = 190,
+  duration = 180,
   enterClass = "ui-fade-in",
   exitClass = "ui-fade-out",
   className = "",
@@ -51,45 +51,53 @@ export default function AnimatedPresence({
 }
 
 /**
- * Smoothly fades out the previous view (without unmounting/remounting it mid-exit)
- * before fading in the next view whenever `activeKey` changes.
+ * Smoothly fades out the previous view (freezing its last rendered frame in a ref
+ * with zero extra state re-renders) before fading in the next view whenever `activeKey` changes.
  */
 export function FadeSwitch({
   activeKey,
-  fadeOutDuration = 165,
+  fadeOutDuration = 135,
   className = "",
   style,
   children,
 }) {
   const [displayKey, setDisplayKey] = useState(activeKey);
-  const [lastLiveNode, setLastLiveNode] = useState(children);
+  const [isEntering, setIsEntering] = useState(false);
+  const lastLiveNodeRef = useRef(children);
 
   const isTransitioningOut = activeKey !== displayKey;
 
-  useEffect(() => {
-    if (!isTransitioningOut) {
-      setLastLiveNode(children);
-    }
-  }, [isTransitioningOut, children]);
+  if (!isTransitioningOut) {
+    lastLiveNodeRef.current = children;
+  }
 
   useEffect(() => {
     if (!isTransitioningOut) return;
     const timer = setTimeout(() => {
       setDisplayKey(activeKey);
+      setIsEntering(true);
     }, fadeOutDuration);
     return () => clearTimeout(timer);
   }, [activeKey, isTransitioningOut, fadeOutDuration]);
 
+  useEffect(() => {
+    if (!isEntering) return;
+    const done = setTimeout(() => setIsEntering(false), 230);
+    return () => clearTimeout(done);
+  }, [isEntering, displayKey]);
+
+  const phaseClass = isTransitioningOut ? "ui-fade-out" : isEntering ? "ui-fade-in" : "";
+
   return (
     <div
       key={displayKey}
-      className={`${isTransitioningOut ? "ui-fade-out" : "ui-fade-in"} ${className}`.trim()}
+      className={`${phaseClass} ${className}`.trim()}
       style={{
         ...(isTransitioningOut ? { pointerEvents: "none" } : null),
         ...style,
       }}
     >
-      {isTransitioningOut ? lastLiveNode : children}
+      {isTransitioningOut ? lastLiveNodeRef.current : children}
     </div>
   );
 }

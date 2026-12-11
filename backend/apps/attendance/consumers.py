@@ -84,6 +84,13 @@ class AttendanceSessionConsumer(AsyncJsonWebsocketConsumer):
             "data": event.get("data", {}),
         })
 
+    async def session_updated(self, event):
+        """Triggered when session duration, pause state, or topic changes."""
+        await self.send_json({
+            "type": "session.updated",
+            "data": event.get("data", {}),
+        })
+
     # ── Database authorization helper ─────────────────────────────────────────
 
     @database_sync_to_async

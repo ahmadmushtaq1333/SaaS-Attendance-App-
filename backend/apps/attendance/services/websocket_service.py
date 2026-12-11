@@ -84,3 +84,16 @@ def broadcast_session_stopped(session_id: int):
         }
     }
     safe_broadcast(group_name, payload)
+
+
+def broadcast_session_updated(session_id: int, data: dict):
+    """Broadcasts session state updates (extend time, pause/resume, topic change)."""
+    group_name = f"session_{session_id}"
+    payload = {
+        "type": "session_updated",
+        "data": {
+            "session_id": session_id,
+            **data,
+        }
+    }
+    safe_broadcast(group_name, payload)

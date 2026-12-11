@@ -1,12 +1,16 @@
 from rest_framework import status, views
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from apps.accounts.permissions import IsTeacher
-from apps.attendance.models import AttendanceSession, AttendanceRecord
+from django.db import transaction
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
+from apps.accounts.permissions import IsTeacher
+from apps.attendance.models import AttendanceSession, AttendanceRecord
+from apps.courses.models import Enrollment
+
 User = get_user_model()
+
 
 class AttendanceOverrideView(views.APIView):
     permission_classes = [IsAuthenticated, IsTeacher]
@@ -18,52 +22,90 @@ class AttendanceOverrideView(views.APIView):
         action = request.data.get("action")  # "present" or "absent"
 
         if not (single_id or multiple_ids) or not session_id or not action:
-            return Response({"error": "student_id (or student_ids list), session_id, and action are required"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"error": "student_id (or student_ids list), session_id, and action are required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if action not in ("present", "absent"):
+            return Response({"error": "Invalid action choice"}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_ids = multiple_ids if multiple_ids is not None else [single_id]
+        if not isinstance(raw_ids, list) or len(raw_ids) == 0:
+            return Response({"error": "student_ids must be a non-empty list"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Deduplicate while preserving order
+        seen = set()
+        student_ids = []
+        for s_id in raw_ids:
+            try:
+                parsed = int(s_id)
+            except (TypeError, ValueError):
+                return Response({"error": f"Invalid student id: {s_id}"}, status=status.HTTP_400_BAD_REQUEST)
+            if parsed not in seen:
+                seen.add(parsed)
+                student_ids.append(parsed)
 
         try:
-            session = AttendanceSession.objects.get(id=session_id)
+            session = AttendanceSession.objects.select_related("course", "course__institution").get(id=session_id)
         except AttendanceSession.DoesNotExist:
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Security check: Ensure the teacher teaches this course
         if not session.course.course_instructors.filter(instructor=request.user).exists():
-            return Response({"error": "You do not have permission to manage this session's course"}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"error": "You do not have permission to manage this session's course"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
-        student_ids = multiple_ids if multiple_ids else [single_id]
-        if not isinstance(student_ids, list):
-            return Response({"error": "student_ids must be a list"}, status=status.HTTP_400_BAD_REQUEST)
+        # Bulk-load valid students and their enrollments in 2 queries
+        valid_student_ids = set(
+            User.objects.filter(id__in=student_ids, role="student").values_list("id", flat=True)
+        )
+        enrollments_by_student = {
+            e.student_id: e
+            for e in Enrollment.objects.filter(course=session.course, student_id__in=valid_student_ids)
+        }
 
-        from apps.courses.models import Enrollment
         results = {"success": [], "errors": []}
-
+        target_enrollments = []
         for s_id in student_ids:
-            try:
-                student = User.objects.get(id=s_id, role="student")
-            except User.DoesNotExist:
+            if s_id not in valid_student_ids:
                 results["errors"].append({"id": s_id, "error": "Student account not found"})
                 continue
-
-            try:
-                enrollment = Enrollment.objects.get(student=student, course=session.course)
-            except Enrollment.DoesNotExist:
+            enrollment = enrollments_by_student.get(s_id)
+            if not enrollment:
                 results["errors"].append({"id": s_id, "error": "Student is not enrolled in this course"})
                 continue
+            target_enrollments.append(enrollment)
+            results["success"].append(s_id)
 
-            if action == "present":
-                record, created = AttendanceRecord.objects.get_or_create(
-                    enrollment=enrollment,
-                    session=session,
-                    defaults={
-                        "timestamp": timezone.now(),
-                        "sync_status": "synced"
-                    }
-                )
-                results["success"].append(s_id)
-            elif action == "absent":
-                deleted_count, _ = AttendanceRecord.objects.filter(enrollment=enrollment, session=session).delete()
-                results["success"].append(s_id)
-            else:
-                return Response({"error": "Invalid action choice"}, status=status.HTTP_400_BAD_REQUEST)
+        if target_enrollments:
+            now = timezone.now()
+            with transaction.atomic():
+                if action == "present":
+                    existing_enrollment_ids = set(
+                        AttendanceRecord.objects.filter(
+                            session=session,
+                            enrollment__in=target_enrollments,
+                        ).values_list("enrollment_id", flat=True)
+                    )
+                    to_create = [
+                        AttendanceRecord(
+                            enrollment=enr,
+                            session=session,
+                            timestamp=now,
+                            sync_status="synced",
+                        )
+                        for enr in target_enrollments
+                        if enr.id not in existing_enrollment_ids
+                    ]
+                    if to_create:
+                        AttendanceRecord.objects.bulk_create(to_create, ignore_conflicts=True)
+                else:
+                    AttendanceRecord.objects.filter(
+                        session=session,
+                        enrollment__in=target_enrollments,
+                    ).delete()
 
         if results["success"]:
             from apps.accounts.services.audit_service import AuditLogService
@@ -83,4 +125,9 @@ class AttendanceOverrideView(views.APIView):
             except Exception:
                 pass
 
-        return Response({"message": f"Processed bulk override for {len(results['success'])} students.", "details": results})
+        return Response(
+            {
+                "message": f"Processed override for {len(results['success'])} student(s).",
+                "details": results,
+            }
+        )

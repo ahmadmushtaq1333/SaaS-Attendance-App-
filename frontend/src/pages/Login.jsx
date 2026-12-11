@@ -34,7 +34,15 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
 
       if (loginRes.data?.requires_webauthn) {
         if (!WebAuthnClient.isSupported()) {
-          setError("Biometric sign-in isn't supported in this browser. If you opened this link inside WhatsApp or Instagram, tap the three dots (⋮) and choose 'Open in Chrome' or 'Open in Safari'.");
+          if (typeof window !== "undefined" && !window.isSecureContext) {
+            setError(
+              `Biometric sign-in requires an HTTPS connection (currently on ${window.location.origin}). Please open the https:// URL in Chrome or Safari.`
+            );
+          } else {
+            setError(
+              "Biometric sign-in isn't supported in this browser. If you opened this link inside WhatsApp, Telegram, Instagram, or a QR-scanner app, tap the menu (⋮) and choose 'Open in Chrome' or 'Open in Safari'."
+            );
+          }
           return;
         }
         setPreAuthToken(loginRes.data.pre_auth_token);

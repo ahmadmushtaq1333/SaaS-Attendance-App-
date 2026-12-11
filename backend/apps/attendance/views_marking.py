@@ -32,6 +32,10 @@ class MarkAttendanceView(APIView):
         # Expiry check with grace period for the rotating token.
         # The session itself never gets a grace period — it must be truly active.
         now = timezone.now()
+        if token.session.deleted_at is not None:
+            return Response({"error": "This attendance session is no longer active."}, status=status.HTTP_400_BAD_REQUEST)
+        if token.session.is_paused:
+            return Response({"error": "Scanning is temporarily paused by your instructor."}, status=status.HTTP_400_BAD_REQUEST)
         grace_deadline = token.expiry_time + timedelta(seconds=QR_GRACE_SECONDS)
         if grace_deadline < now:
             return Response({"error": "QR code expired — please scan the latest code."}, status=status.HTTP_400_BAD_REQUEST)

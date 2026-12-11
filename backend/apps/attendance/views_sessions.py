@@ -1,71 +1,369 @@
-from rest_framework import status
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
-from apps.accounts.permissions import IsTeacher
-from django.db.models import Count
-from apps.courses.models import Course
-from .models import AttendanceSession, QRToken
-from .serializers import AttendanceSessionSerializer
+from datetime import datetime, time, timedelta
+import math
+
+from django.db import transaction
+from django.db.models import Count, Q
 from django.utils import timezone
-from datetime import timedelta
-import base64
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsTeacher
+from apps.accounts.registration_number import derive_registration_number
+from apps.accounts.services.audit_service import AuditLogService
+from apps.courses.models import Course, Enrollment
+from .models import AttendanceRecord, AttendanceSession, QRToken
+from .serializers import AttendanceSessionListSerializer, AttendanceSessionSerializer
+
 
 class AttendanceSessionDetailView(APIView):
     permission_classes = [IsAuthenticated, IsTeacher]
 
-    def delete(self, request, pk):
-        try:
-            session = AttendanceSession.objects.get(id=pk, course__course_instructors__instructor=request.user)
-        except AttendanceSession.DoesNotExist:
+    def _get_session(self, request, pk):
+        return AttendanceSession.objects.select_related("course", "course__institution").filter(
+            id=pk,
+            course__course_instructors__instructor=request.user,
+        ).first()
+
+    def patch(self, request, pk):
+        session = self._get_session(request, pk)
+        if not session:
             return Response({"error": "Session not found or permission denied"}, status=status.HTTP_404_NOT_FOUND)
-        
-        session.delete()
-        return Response({"message": "Session deleted successfully"}, status=status.HTTP_204_NO_CONTENT)
+
+        now = timezone.now()
+        updated_fields = []
+        ws_updates = {}
+
+        if "topic" in request.data:
+            session.topic = str(request.data.get("topic") or "").strip()[:255]
+            updated_fields.append("topic")
+            ws_updates["topic"] = session.topic
+
+        if "is_paused" in request.data:
+            paused = bool(request.data.get("is_paused"))
+            if paused != session.is_paused:
+                session.is_paused = paused
+                updated_fields.append("is_paused")
+                ws_updates["is_paused"] = paused
+                if paused:
+                    session.qr_tokens.filter(expiry_time__gt=now).update(
+                        expiry_time=now - timedelta(seconds=10)
+                    )
+
+        extend_minutes = request.data.get("extend_minutes")
+        if extend_minutes is not None:
+            if session.is_replicated:
+                return Response({"error": "Replicated sessions cannot be extended."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                mins = int(extend_minutes)
+            except (TypeError, ValueError):
+                return Response({"error": "extend_minutes must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
+            mins = max(1, min(mins, 120))
+            base_time = max(now, session.expiry_time)
+            session.expiry_time = base_time + timedelta(minutes=mins)
+            updated_fields.append("expiry_time")
+            ws_updates["expiry_time"] = session.expiry_time.isoformat()
+
+            AuditLogService.log(
+                actor=request.user,
+                action="session_extended",
+                target_type="AttendanceSession",
+                target_id=session.id,
+                target_label=f"{session.course.name} (+{mins}m)",
+                institution=session.course.institution,
+                metadata={"extend_minutes": mins, "new_expiry": session.expiry_time.isoformat()},
+            )
+
+        if updated_fields:
+            session.save(update_fields=updated_fields)
+            try:
+                from .services.websocket_service import broadcast_session_updated
+                broadcast_session_updated(session.id, ws_updates)
+            except Exception:
+                pass
+
+        return Response(AttendanceSessionSerializer(session).data)
+
+    def delete(self, request, pk):
+        session = self._get_session(request, pk)
+        if not session:
+            return Response({"error": "Session not found or permission denied"}, status=status.HTTP_404_NOT_FOUND)
+
+        now = timezone.now()
+        was_live = not session.is_replicated and session.expiry_time and session.expiry_time > now
+        session.deleted_at = now
+        if session.expiry_time and session.expiry_time > now:
+            session.expiry_time = now - timedelta(seconds=10)
+        session.save(update_fields=["deleted_at", "expiry_time"])
+        session.qr_tokens.filter(expiry_time__gt=now).update(expiry_time=now - timedelta(seconds=10))
+
+        AuditLogService.log(
+            actor=request.user,
+            action="session_deleted",
+            target_type="AttendanceSession",
+            target_id=session.id,
+            target_label=f"{session.course.name} · Session #{session.id}",
+            institution=session.course.institution,
+            metadata={"topic": session.topic, "start_time": session.start_time.isoformat()},
+        )
+
+        if was_live:
+            try:
+                from .services.websocket_service import broadcast_session_stopped
+                broadcast_session_stopped(session.id)
+            except Exception:
+                pass
+
+        return Response({"message": "Session deleted.", "id": session.id, "can_undo": True}, status=status.HTTP_200_OK)
+
+
+class AttendanceSessionRestoreView(APIView):
+    permission_classes = [IsAuthenticated, IsTeacher]
+
+    def post(self, request, pk):
+        session = AttendanceSession.all_objects.select_related("course", "course__institution").filter(
+            id=pk,
+            course__course_instructors__instructor=request.user,
+            deleted_at__isnull=False,
+        ).first()
+        if not session:
+            return Response({"error": "Deleted session not found or permission denied"}, status=status.HTTP_404_NOT_FOUND)
+
+        session.deleted_at = None
+        session.save(update_fields=["deleted_at"])
+
+        AuditLogService.log(
+            actor=request.user,
+            action="session_restored",
+            target_type="AttendanceSession",
+            target_id=session.id,
+            target_label=f"{session.course.name} · Session #{session.id}",
+            institution=session.course.institution,
+        )
+
+        return Response({
+            "message": "Session restored successfully.",
+            "session": AttendanceSessionListSerializer(session).data,
+        })
+
+
+class AttendanceSessionRosterView(APIView):
+    """Lightweight live roster endpoint for real-time presentation & fallback polling."""
+
+    permission_classes = [IsAuthenticated, IsTeacher]
+
+    def get(self, request, pk):
+        session = AttendanceSession.objects.select_related("course").filter(
+            id=pk,
+            course__course_instructors__instructor=request.user,
+        ).first()
+        if not session:
+            return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        enrollments = list(
+            Enrollment.objects.filter(course=session.course)
+            .select_related("student")
+            .order_by("student__email")
+        )
+        records_by_enr = {
+            r.enrollment_id: r
+            for r in AttendanceRecord.objects.filter(session=session).only("enrollment_id", "timestamp", "sync_status")
+        }
+
+        students = []
+        present_count = 0
+        for enr in enrollments:
+            st = enr.student
+            rec = records_by_enr.get(enr.id)
+            is_present = rec is not None
+            if is_present:
+                present_count += 1
+            reg_no = st.registration_number or derive_registration_number(st.email)
+            students.append({
+                "id": st.id,
+                "email": st.email,
+                "full_name": st.full_name,
+                "registration_number": reg_no,
+                "is_present": is_present,
+                "marked_at": rec.timestamp.isoformat() if rec else None,
+                "sync_status": rec.sync_status if rec else None,
+            })
+
+        return Response({
+            "session_id": session.id,
+            "course_id": session.course_id,
+            "course_name": session.course.name,
+            "topic": session.topic,
+            "is_paused": session.is_paused,
+            "start_time": session.start_time.isoformat(),
+            "expiry_time": session.expiry_time.isoformat(),
+            "present_count": present_count,
+            "total_enrolled": len(students),
+            "students": students,
+        })
+
 
 class AttendanceSessionCreateView(APIView):
     permission_classes = [IsAuthenticated, IsTeacher]
 
     def get(self, request):
-        # Allow teachers to retrieve all sessions they created with single query
-        sessions = AttendanceSession.objects.filter(
+        base_qs = AttendanceSession.objects.filter(
             course__course_instructors__instructor=request.user
-        ).select_related("course").annotate(
+        ).distinct()
+
+        # Pre-compute true chronological session numbers per course in 1 lightweight query
+        session_number_map = {}
+        per_course_counter = {}
+        for s_id, c_id in base_qs.order_by("course_id", "start_time", "id").values_list("id", "course_id"):
+            next_num = per_course_counter.get(c_id, 0) + 1
+            per_course_counter[c_id] = next_num
+            session_number_map[s_id] = next_num
+
+        enrolled_count_map = dict(
+            Enrollment.objects.filter(course__course_instructors__instructor=request.user)
+            .values("course_id")
+            .annotate(cnt=Count("student_id", distinct=True))
+            .values_list("course_id", "cnt")
+        )
+
+        qs = base_qs.select_related("course").annotate(
             present_count=Count("records", distinct=True)
-        ).order_by("-start_time")
-        serializer = AttendanceSessionSerializer(sessions, many=True)
+        )
+
+        course_param = request.query_params.get("course")
+        if course_param:
+            try:
+                qs = qs.filter(course_id=int(course_param))
+            except (TypeError, ValueError):
+                pass
+
+        active_param = request.query_params.get("active", "").lower()
+        if active_param in ("1", "true"):
+            qs = qs.filter(is_replicated=False, expiry_time__gt=timezone.now())
+
+        current_tz = timezone.get_current_timezone()
+        date_from = request.query_params.get("date_from")
+        if date_from:
+            try:
+                d_from = datetime.strptime(date_from, "%Y-%m-%d").date()
+                start_dt = timezone.make_aware(datetime.combine(d_from, time.min), current_tz)
+                qs = qs.filter(start_time__gte=start_dt)
+            except ValueError:
+                pass
+
+        date_to = request.query_params.get("date_to")
+        if date_to:
+            try:
+                d_to = datetime.strptime(date_to, "%Y-%m-%d").date()
+                end_dt = timezone.make_aware(datetime.combine(d_to, time.max), current_tz)
+                qs = qs.filter(start_time__lte=end_dt)
+            except ValueError:
+                pass
+
+        search_q = (request.query_params.get("search") or "").strip()
+        if search_q:
+            qs = qs.filter(Q(course__name__icontains=search_q) | Q(topic__icontains=search_q))
+
+        qs = qs.order_by("-start_time", "-id")
+        serializer_ctx = {
+            "session_number_map": session_number_map,
+            "enrolled_count_map": enrolled_count_map,
+        }
+
+        page_param = request.query_params.get("page")
+        if page_param is not None:
+            try:
+                page = max(1, int(page_param))
+            except (TypeError, ValueError):
+                page = 1
+            try:
+                page_size = max(1, min(100, int(request.query_params.get("page_size", 15))))
+            except (TypeError, ValueError):
+                page_size = 15
+
+            total_count = qs.count()
+            total_pages = max(1, math.ceil(total_count / page_size))
+            offset = (page - 1) * page_size
+            items = list(qs[offset: offset + page_size])
+            serializer = AttendanceSessionListSerializer(items, many=True, context=serializer_ctx)
+            return Response({
+                "count": total_count,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+                "results": serializer.data,
+            })
+
+        limit_param = request.query_params.get("limit")
+        if limit_param:
+            try:
+                limit = max(1, min(200, int(limit_param)))
+                qs = qs[:limit]
+            except (TypeError, ValueError):
+                pass
+
+        serializer = AttendanceSessionListSerializer(list(qs), many=True, context=serializer_ctx)
         return Response(serializer.data)
 
     def post(self, request):
         course_id = request.data.get("course_id")
         duration_minutes = request.data.get("duration_minutes", 60)
+        topic = str(request.data.get("topic") or "").strip()[:255]
+
         try:
             duration_minutes = int(duration_minutes)
         except (ValueError, TypeError):
             duration_minutes = 60
+        duration_minutes = max(1, min(duration_minutes, 480))
 
         if not course_id:
             return Response({"error": "course_id is required"}, status=status.HTTP_400_BAD_REQUEST)
-        
-        try:
-            course = Course.objects.get(id=course_id, course_instructors__instructor=request.user)
-        except Course.DoesNotExist:
-            return Response({"error": "Course not found or you are not the teacher"}, status=status.HTTP_404_NOT_FOUND)
-        
+
         now = timezone.now()
-        session = AttendanceSession.objects.create(
-            course=course,
-            expiry_time=now + timedelta(minutes=duration_minutes)
-        )
-        
-        # Pre-create first token with 10-second rotation
-        QRToken.objects.create(
-            session=session,
-            expiry_time=now + timedelta(seconds=10)
-        )
-        
+        with transaction.atomic():
+            try:
+                course = Course.objects.select_for_update().get(
+                    id=course_id,
+                    course_instructors__instructor=request.user,
+                )
+            except Course.DoesNotExist:
+                return Response(
+                    {"error": "Course not found or you are not the teacher"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            existing_live = (
+                AttendanceSession.objects.filter(
+                    course=course,
+                    is_replicated=False,
+                    expiry_time__gt=now,
+                )
+                .order_by("-start_time")
+                .first()
+            )
+            if existing_live:
+                return Response(
+                    {
+                        "error": "An attendance session is already active for this course.",
+                        "session": AttendanceSessionSerializer(existing_live).data,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            session = AttendanceSession.objects.create(
+                course=course,
+                topic=topic,
+                expiry_time=now + timedelta(minutes=duration_minutes),
+            )
+            QRToken.objects.create(
+                session=session,
+                expiry_time=now + timedelta(seconds=10),
+            )
+
         serializer = AttendanceSessionSerializer(session)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
 
 class AttendanceSessionQRView(APIView):
     permission_classes = [IsAuthenticated, IsTeacher]
@@ -77,7 +375,7 @@ class AttendanceSessionQRView(APIView):
             )
         except AttendanceSession.DoesNotExist:
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
-        
+
         now = timezone.now()
         if session.is_replicated or (session.expiry_time and session.expiry_time <= now):
             return Response({
@@ -85,7 +383,19 @@ class AttendanceSessionQRView(APIView):
                 "token_uuid": None,
                 "qr_code": None,
                 "token_expires_at": None,
+                "is_paused": session.is_paused,
                 "session_expired": True,
+                "expiry_time": session.expiry_time.isoformat() if session.expiry_time else None,
+            })
+
+        if session.is_paused:
+            return Response({
+                "id": session.id,
+                "token_uuid": None,
+                "qr_code": None,
+                "token_expires_at": None,
+                "is_paused": True,
+                "session_expired": False,
                 "expiry_time": session.expiry_time.isoformat() if session.expiry_time else None,
             })
 
@@ -97,11 +407,10 @@ class AttendanceSessionQRView(APIView):
         except (ValueError, TypeError):
             interval = 10
 
-        token = get_or_create_active_token(session, interval=interval)
+        force = request.query_params.get("force", "0").lower() in ("1", "true")
+        token = get_or_create_active_token(session, interval=interval, force=force)
         token_uuid_str = str(token.token_uuid)
 
-        # Feature 8.3: Client-side QR optimization.
-        # If client passes ?lightweight=1 or lightweight=true, skip server-side PNG rendering
         skip_image = request.query_params.get("lightweight", "0").lower() in ("1", "true")
         qr_code = None if skip_image else generate_qr_data_uri(token.token_uuid)
         seconds_remaining = max(1, min(interval, int((token.expiry_time - now).total_seconds())))
@@ -113,32 +422,42 @@ class AttendanceSessionQRView(APIView):
             "token_expires_at": token.expiry_time.isoformat(),
             "expires_in": seconds_remaining,
             "rotation_interval": interval,
+            "is_paused": False,
             "session_expired": False,
             "expiry_time": session.expiry_time.isoformat() if session.expiry_time else None,
         })
+
 
 class AttendanceSessionStopView(APIView):
     permission_classes = [IsAuthenticated, IsTeacher]
 
     def post(self, request, pk):
         try:
-            session = AttendanceSession.objects.get(id=pk, course__course_instructors__instructor=request.user)
+            session = AttendanceSession.objects.select_related("course", "course__institution").get(
+                id=pk, course__course_instructors__instructor=request.user
+            )
         except AttendanceSession.DoesNotExist:
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
-        
-        # Expire session instantly (set to past to avoid sub-second clock drift races)
+
         now = timezone.now()
         session.expiry_time = now - timedelta(seconds=10)
-        session.save()
-        
-        # Invalidate active QR tokens
+        session.save(update_fields=["expiry_time"])
+
         session.qr_tokens.all().update(expiry_time=now - timedelta(seconds=10))
 
-        # Feature 8.1: Broadcast session termination event via WebSocket
+        AuditLogService.log(
+            actor=request.user,
+            action="session_stopped",
+            target_type="AttendanceSession",
+            target_id=session.id,
+            target_label=f"{session.course.name} · Session #{session.id}",
+            institution=session.course.institution,
+        )
+
         try:
             from .services.websocket_service import broadcast_session_stopped
             broadcast_session_stopped(session.id)
         except Exception:
             pass
-        
+
         return Response({"message": "Session terminated successfully."})

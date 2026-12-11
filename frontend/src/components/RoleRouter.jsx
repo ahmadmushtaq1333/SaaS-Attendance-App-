@@ -4,13 +4,15 @@ import { FadeSwitch } from "./ui/AnimatedPresence";
 
 const AdminDashboard = lazy(() => import("../pages/AdminDashboard"));
 const Scanner = lazy(() => import("../pages/Scanner"));
-const Dashboard = lazy(() => import("../pages/Dashboard"));
-const Reports = lazy(() => import("../pages/Reports"));
+const TeacherConsole = lazy(() => import("../pages/teacher/TeacherConsole"));
 
 export default function RoleRouter({
   user,
   currentView,
-  selectedCourseId,
+  teacherRoute,
+  teacherPaletteOpen,
+  setTeacherPaletteOpen,
+  onSyncTeacherLiveMeta,
   adminTabRequest,
   onConsumeAdminTabRequest,
   onOpenSettings,
@@ -18,8 +20,6 @@ export default function RoleRouter({
   lightMode,
   setLightMode,
   notificationsProps,
-  onViewReports,
-  onBack,
 }) {
   if (user.role === "admin" || user.is_staff) {
     return (
@@ -38,20 +38,28 @@ export default function RoleRouter({
     );
   }
 
+  if (user.role === "teacher") {
+    return (
+      <Suspense fallback={<SkeletonPage />}>
+        <TeacherConsole
+          user={user}
+          route={teacherRoute}
+          paletteOpen={teacherPaletteOpen}
+          setPaletteOpen={setTeacherPaletteOpen}
+          onSyncLiveBadge={onSyncTeacherLiveMeta}
+        />
+      </Suspense>
+    );
+  }
+
   let content = null;
   if (user.role === "student") {
     content = <Scanner user={user} />;
-  } else if (user.role === "teacher") {
-    if (currentView === "dashboard") {
-      content = <Dashboard user={user} onViewReports={onViewReports} />;
-    } else if (currentView === "reports") {
-      content = <Reports courseId={selectedCourseId} onBack={onBack} />;
-    }
   }
 
   return (
     <Suspense fallback={<SkeletonPage />}>
-      <FadeSwitch activeKey={currentView} fadeOutDuration={160}>
+      <FadeSwitch activeKey={currentView} fadeOutDuration={135}>
         {content}
       </FadeSwitch>
     </Suspense>
