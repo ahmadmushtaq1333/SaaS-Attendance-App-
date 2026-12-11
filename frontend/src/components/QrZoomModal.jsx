@@ -31,7 +31,7 @@ export default function QrZoomModal({ qrCode, tokenUuid, timeLeft, rotationInter
       role="dialog"
       aria-modal="true"
       aria-label="Attendance QR Code Fullscreen"
-      className="qr-zoom-backdrop"
+      className="qr-zoom-backdrop ui-backdrop-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -56,7 +56,7 @@ export default function QrZoomModal({ qrCode, tokenUuid, timeLeft, rotationInter
       </button>
 
       {/* Projection Card Container */}
-      <div className="qr-zoom-card">
+      <div className="qr-zoom-card ui-modal-in">
         <div className="qr-zoom-qr-box">
           <QRCodeDisplay
             value={tokenUuid}

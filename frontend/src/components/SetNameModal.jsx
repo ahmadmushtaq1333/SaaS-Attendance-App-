@@ -27,8 +27,8 @@ export default function SetNameModal({ onNameSet }) {
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div className="glass-c" style={{ padding: '30px', borderRadius: '16px', maxWidth: '400px', width: '90%', background: 'var(--glass-b)' }}>
+    <div className="ui-backdrop-in" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div className="glass-c ui-modal-in" style={{ padding: '30px', borderRadius: '16px', maxWidth: '400px', width: '90%', background: 'var(--glass-b)' }}>
         <h2 style={{ margin: '0 0 10px 0', fontSize: '20px', color: 'var(--text-primary)' }}>Welcome to Quorum!</h2>
         <p style={{ margin: '0 0 20px 0', fontSize: '14px', color: 'var(--text-muted)' }}>
           Please set your full name to continue. This will be displayed on your portal and attendance records.

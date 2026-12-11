@@ -20,6 +20,15 @@ class ResetDeviceBindingView(APIView):
         try:
             student = CustomUser.objects.get(id=user_id, role="student")
             DeviceBinding.objects.filter(user=student).delete()
+            from apps.accounts.services.audit_service import AuditLogService
+            AuditLogService.log(
+                actor=request.user,
+                action="reset_device",
+                target_type="User",
+                target_id=student.id,
+                target_label=student.email,
+                institution=student.get_institution,
+            )
             return Response({"message": f"Device binding reset successfully for {student.email}."})
         except CustomUser.DoesNotExist:
             return Response({"error": "Student not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -37,8 +46,18 @@ class ResetDailyDeviceLockView(APIView):
 
         try:
             student = CustomUser.objects.get(id=user_id, role="student")
-            today = timezone.now().date()
+            today = timezone.localdate()
             DailyDeviceLock.objects.filter(user=student, date=today).delete()
+            from apps.accounts.services.audit_service import AuditLogService
+            AuditLogService.log(
+                actor=request.user,
+                action="reset_daily_lock",
+                target_type="User",
+                target_id=student.id,
+                target_label=student.email,
+                institution=student.get_institution,
+                metadata={"date": today.isoformat()},
+            )
             return Response({"message": f"Daily device lock reset successfully for {student.email}."})
         except CustomUser.DoesNotExist:
             return Response({"error": "Student not found"}, status=status.HTTP_404_NOT_FOUND)

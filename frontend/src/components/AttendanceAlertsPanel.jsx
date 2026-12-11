@@ -113,9 +113,9 @@ export default function AttendanceAlertsPanel({ courses, selectedCourseId, onCou
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {[
-            { tier: "CRITICAL", title: "🔴 Critical (< 25%)", color: "#dc2626", bg: "rgba(220,38,38,0.04)" },
-            { tier: "SEVERE", title: "🟠 Severe (25% - 50%)", color: "#ea580c", bg: "rgba(234,88,12,0.04)" },
-            { tier: "WARNING", title: "🟡 Warning (50% - 75%)", color: "#ca8a04", bg: "rgba(202,138,4,0.04)" }
+            { tier: "CRITICAL", title: "Critical (< 25%)", color: "#dc2626", bg: "rgba(220,38,38,0.04)" },
+            { tier: "SEVERE", title: "Severe (25% - 50%)", color: "#ea580c", bg: "rgba(234,88,12,0.04)" },
+            { tier: "WARNING", title: "Warning (50% - 75%)", color: "#ca8a04", bg: "rgba(202,138,4,0.04)" }
           ].map(({ tier, title, color, bg }) => {
             const students = courseDefaulters?.filter(s => s.tier === tier) || [];
             if (students.length === 0) return null;
@@ -127,7 +127,10 @@ export default function AttendanceAlertsPanel({ courses, selectedCourseId, onCou
             return (
               <div key={tier} style={{ marginBottom: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                  <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, color }}>{title} ({students.length})</h3>
+                  <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, color, display: "flex", alignItems: "center", gap: 7 }}>
+                    <AlertTriangle size={14} color={color} />
+                    {title} ({students.length})
+                  </h3>
                   <button 
                     onClick={() => sendBulkNotice(tier)} 
                     className="btn-secondary"

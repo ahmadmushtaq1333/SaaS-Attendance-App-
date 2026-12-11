@@ -29,6 +29,16 @@ class AdminSessionResetView(views.APIView):
             session.qr_tokens.all().update(expiry_time=timezone.now())
             # Clean up all attendance records associated with this session to fully reset it
             deleted_count, _ = session.records.all().delete()
+            from apps.accounts.services.audit_service import AuditLogService
+            AuditLogService.log(
+                actor=request.user,
+                action="session_force_reset",
+                target_type="AttendanceSession",
+                target_id=session.id,
+                target_label=f"Session #{session.id} · {session.course.name}",
+                institution=session.course.institution,
+                metadata={"cleared_records": deleted_count},
+            )
             return Response({"message": f"Session {session_id} has been reset successfully. All {deleted_count} marked records have been cleared."})
         except AttendanceSession.DoesNotExist:
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -40,7 +50,11 @@ class AdminSessionViewSet(viewsets.ModelViewSet):
     filterset_fields = ["course"]
 
     def get_queryset(self):
-        queryset = AttendanceSession.objects.select_related("course").all().order_by("-start_time")
+        from django.db.models import Count
+        queryset = AttendanceSession.objects.select_related("course").annotate(
+            present_count=Count("records", distinct=True),
+            enrolled_count=Count("course__enrollments", distinct=True),
+        ).all().order_by("-start_time")
         queryset = scope_for_admin(
             self.request.user, 
             queryset,

@@ -1,172 +1,140 @@
 import { useState, useMemo, useEffect } from "react";
+import API from "../../../services/api";
 import UserListPane from "./UserListPane";
 import UserInspectorPane from "./UserInspectorPane";
-import { Users, UserPlus } from "lucide-react";
+import AnimatedPresence from "../../ui/AnimatedPresence";
+import ConfirmModal from "../../ui/ConfirmModal";
+import { useToast } from "../../ui/ToastProvider";
+import { CheckCircle, Ban, Fingerprint, RefreshCw, X } from "lucide-react";
 
 export default function UserDirectory({
   users = [],
+  totalCount = 0,
+  page = 1,
+  pageSize = 50,
+  onPageChange,
+  loading = false,
+  roleTab,
+  setRoleTab,
+  searchQuery,
+  setSearchQuery,
+  departmentFilter,
+  setDepartmentFilter,
+  unverifiedOnly,
+  setUnverifiedOnly,
+  counts = { all: 0, teacher: 0, student: 0, admin: 0 },
   institutions = [],
   departments = [],
-  courses = [],
   onRefresh,
-  onOpenOnboarding
 }) {
-  const [roleTab, setRoleTab] = useState("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [departmentFilter, setDepartmentFilter] = useState("all");
+  const toast = useToast();
   const [sortOption, setSortOption] = useState("newest");
   const [selectedUserId, setSelectedUserId] = useState(null);
+  const [checkedIds, setCheckedIds] = useState([]);
+  const [bulkConfirm, setBulkConfirm] = useState(null);
+  const [bulkLoading, setBulkLoading] = useState(false);
+
   const [mobileShowInspector, setMobileShowInspector] = useState(false);
-  const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.innerWidth <= 900);
+  const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.innerWidth <= 1080);
 
   useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth <= 900);
+    const handleResize = () => setIsMobile(window.innerWidth <= 1080);
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
-  // Compute counts for the segmented navigation pills
-  const counts = useMemo(() => {
-    let teacher = 0;
-    let student = 0;
-    let admin = 0;
-    users.forEach(u => {
-      if (u.role === "teacher") teacher++;
-      else if (u.role === "student") student++;
-      else if (u.role === "admin") admin++;
-    });
-    return { all: users.length, teacher, student, admin };
-  }, [users]);
-
-  // Filter users based on role tab, search query, and department
-  const filteredUsers = useMemo(() => {
-    return users.filter(u => {
-      // Role filter
-      if (roleTab !== "all" && u.role !== roleTab) return false;
-
-      // Department filter
-      if (departmentFilter !== "all") {
-        const deptId = u.department || u.computed_department;
-        if (String(deptId) !== String(departmentFilter)) return false;
-      }
-
-      // Search query (name, email, registration number, department)
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const nameMatch = (u.full_name || "").toLowerCase().includes(q);
-        const emailMatch = (u.email || "").toLowerCase().includes(q);
-        const regMatch = (u.registration_number || "").toLowerCase().includes(q);
-        const deptMatch = (u.department_name || "").toLowerCase().includes(q);
-        if (!nameMatch && !emailMatch && !regMatch && !deptMatch) return false;
-      }
-
-      return true;
-    });
-  }, [users, roleTab, departmentFilter, searchQuery]);
-
-  // Sort filtered users based on selected sort option
   const sortedUsers = useMemo(() => {
-    const list = [...filteredUsers];
-    if (sortOption === "newest") {
-      list.sort((a, b) => {
-        const dateA = a.date_joined ? new Date(a.date_joined).getTime() : a.id || 0;
-        const dateB = b.date_joined ? new Date(b.date_joined).getTime() : b.id || 0;
-        return dateB - dateA;
-      });
-    } else if (sortOption === "oldest") {
-      list.sort((a, b) => {
-        const dateA = a.date_joined ? new Date(a.date_joined).getTime() : a.id || 0;
-        const dateB = b.date_joined ? new Date(b.date_joined).getTime() : b.id || 0;
-        return dateA - dateB;
-      });
+    const list = [...users];
+    if (sortOption === "oldest") {
+      list.sort((a, b) => new Date(a.date_joined || 0) - new Date(b.date_joined || 0));
     } else if (sortOption === "name_asc") {
       list.sort((a, b) => (a.full_name || a.email || "").localeCompare(b.full_name || b.email || ""));
     } else if (sortOption === "email_asc") {
       list.sort((a, b) => (a.email || "").localeCompare(b.email || ""));
-    } else if (sortOption === "email_desc") {
-      list.sort((a, b) => (b.email || "").localeCompare(a.email || ""));
-    } else if (sortOption === "dept") {
-      list.sort((a, b) => (a.department_name || "").localeCompare(b.department_name || ""));
     }
     return list;
-  }, [filteredUsers, sortOption]);
+  }, [users, sortOption]);
 
-  // Auto-select user
   useEffect(() => {
     if (sortedUsers.length > 0) {
-      // If no selected user or selected user not in sorted list, select first
-      const exists = sortedUsers.some(u => u.id === selectedUserId);
-      if (!exists) {
-        setSelectedUserId(sortedUsers[0].id);
-      }
+      const exists = sortedUsers.some((u) => u.id === selectedUserId);
+      if (!exists) setSelectedUserId(sortedUsers[0].id);
     } else {
       setSelectedUserId(null);
     }
   }, [sortedUsers, selectedUserId]);
 
-  const selectedUser = useMemo(() => {
-    return users.find(u => u.id === selectedUserId) || null;
-  }, [users, selectedUserId]);
+  useEffect(() => {
+    const pageIdSet = new Set(users.map((u) => u.id));
+    setCheckedIds((prev) => prev.filter((id) => pageIdSet.has(id)));
+  }, [users]);
 
-  const handleSelectUser = (u) => {
-    setSelectedUserId(u.id);
-    if (isMobile) {
-      setMobileShowInspector(true);
+  const selectedUser = useMemo(
+    () => users.find((u) => u.id === selectedUserId) || null,
+    [users, selectedUserId]
+  );
+
+  const handleToggleCheck = (id) => {
+    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleSelectAllPage = () => {
+    const pageIds = sortedUsers.map((u) => u.id);
+    const allChecked = pageIds.length > 0 && pageIds.every((id) => checkedIds.includes(id));
+    setCheckedIds(allChecked ? [] : pageIds);
+  };
+
+  const executeBulkAction = async () => {
+    if (!bulkConfirm || checkedIds.length === 0) return;
+    setBulkLoading(true);
+    try {
+      const res = await API.post("/admin/users/bulk-action/", {
+        user_ids: checkedIds,
+        action: bulkConfirm.action,
+      });
+      toast.success(res.data?.message || "Bulk action completed.");
+      setCheckedIds([]);
+      setBulkConfirm(null);
+      onRefresh?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Bulk action failed.");
+    } finally {
+      setBulkLoading(false);
     }
   };
 
   return (
-    <div className="panel-pad" style={{
-      background: "var(--glass-b)", border: "1px solid var(--glass-border)",
-      borderRadius: 16, backdropFilter: "blur(12px)",
-      display: "flex", flexDirection: "column", gap: 16
-    }}>
-      {/* Top Header Bar */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{
-            width: 42, height: 42, borderRadius: 12,
-            background: "rgba(167,139,250,0.15)", border: "1px solid rgba(167,139,250,0.3)",
-            display: "flex", alignItems: "center", justifyContent: "center", color: "var(--purple)"
-          }}>
-            <Users size={22} />
-          </div>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "var(--text-primary)" }}>User Directory & Faculty Hub</h2>
-            <p style={{ margin: "2px 0 0", fontSize: 13, color: "var(--text-muted)" }}>
-              {sortedUsers.length} accounts found • {counts.teacher} faculty • {counts.student} students
-            </p>
-          </div>
-        </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14, position: "relative" }}>
+      <ConfirmModal
+        open={Boolean(bulkConfirm)}
+        title={bulkConfirm?.title}
+        description={bulkConfirm?.description}
+        confirmLabel={bulkConfirm?.confirmLabel}
+        variant={bulkConfirm?.variant || "primary"}
+        loading={bulkLoading}
+        onConfirm={executeBulkAction}
+        onCancel={() => !bulkLoading && setBulkConfirm(null)}
+      />
 
-        {onOpenOnboarding && (
-          <button
-            onClick={onOpenOnboarding}
-            className="btn-primary"
-            style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", fontSize: 13, borderRadius: 8 }}
-          >
-            <UserPlus size={14} /> Register New Account
-          </button>
-        )}
-      </div>
-
-      {/* Master-Detail Split Grid */}
-      <div className="directory-split-layout" style={{
-        display: "grid",
-        gridTemplateColumns: isMobile ? "1fr" : "minmax(340px, 38%) 1fr",
-        gap: 18,
-        minHeight: 560
-      }}>
-        {/* Left List Pane (shown on desktop, or mobile when inspector not active) */}
+      {/* Separate Two-Card Master-Detail Split (Design 2) */}
+      <div className="directory-split-layout">
         {(!isMobile || !mobileShowInspector) && (
-          <div className="directory-list-pane" style={{
-            background: "var(--glass-a)", border: "1px solid var(--glass-border)",
-            borderRadius: 14, padding: "16px 14px", height: "100%"
-          }}>
+          <div className="directory-list-pane">
             <UserListPane
               users={sortedUsers}
+              totalCount={totalCount}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={onPageChange}
+              loading={loading}
               selectedUserId={selectedUserId}
-              onSelectUser={handleSelectUser}
+              onSelectUser={(u) => {
+                setSelectedUserId(u.id);
+                if (isMobile) setMobileShowInspector(true);
+              }}
+              checkedIds={checkedIds}
+              onToggleCheck={handleToggleCheck}
+              onToggleSelectAllPage={handleToggleSelectAllPage}
               roleTab={roleTab}
               setRoleTab={setRoleTab}
               searchQuery={searchQuery}
@@ -175,30 +143,139 @@ export default function UserDirectory({
               setSortOption={setSortOption}
               departmentFilter={departmentFilter}
               setDepartmentFilter={setDepartmentFilter}
+              unverifiedOnly={unverifiedOnly}
+              setUnverifiedOnly={setUnverifiedOnly}
               departments={departments}
               counts={counts}
             />
           </div>
         )}
 
-        {/* Right Detail Inspector Pane (shown on desktop, or mobile when inspector active) */}
         {(!isMobile || mobileShowInspector) && (
-          <div className="directory-inspector-pane" style={{
-            background: "var(--glass-a)", border: "1px solid var(--glass-border)",
-            borderRadius: 14, padding: "20px 22px", height: "100%", overflowY: "auto"
-          }}>
+          <div className="directory-inspector-pane">
             <UserInspectorPane
               user={selectedUser}
               institutions={institutions}
               departments={departments}
-              courses={courses}
               onRefresh={onRefresh}
-              onCloseMobile={() => setMobileShowInspector(false)}
               isMobile={isMobile}
+              onCloseMobile={() => setMobileShowInspector(false)}
             />
           </div>
         )}
       </div>
+
+      {/* Floating Bulk Action Bar */}
+      <AnimatedPresence
+        show={checkedIds.length > 0}
+        duration={170}
+        enterClass="ui-modal-in"
+        exitClass="ui-modal-out"
+        style={{
+          position: "sticky",
+          bottom: 14,
+          zIndex: 40,
+          alignSelf: "center",
+          maxWidth: "100%",
+        }}
+      >
+        <div
+          className="admin-surface"
+          style={{
+            borderColor: "var(--emerald)",
+            borderRadius: 14,
+            padding: "10px 14px",
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+            boxShadow: "0 14px 40px rgba(0, 0, 0, 0.25)",
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--emerald)", marginRight: 4 }}>
+            {checkedIds.length} selected
+          </span>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: "6px 10px", fontSize: 12 }}
+            onClick={() =>
+              setBulkConfirm({
+                action: "verify_email",
+                title: "Verify Selected Emails",
+                description: `Mark ${checkedIds.length} selected account(s) as email-verified?`,
+                confirmLabel: "Verify Emails",
+                variant: "primary",
+              })
+            }
+          >
+            <CheckCircle size={13} /> Verify Email
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: "6px 10px", fontSize: 12 }}
+            onClick={() =>
+              setBulkConfirm({
+                action: "reset_passkey",
+                title: "Reset Selected Passkeys",
+                description: `Reset WebAuthn passkeys for ${checkedIds.length} selected user(s)?`,
+                confirmLabel: "Reset Passkeys",
+                variant: "danger",
+              })
+            }
+          >
+            <Fingerprint size={13} /> Reset Passkey
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: "6px 10px", fontSize: 12 }}
+            onClick={() =>
+              setBulkConfirm({
+                action: "reset_daily_lock",
+                title: "Clear Daily Device Locks",
+                description: `Clear today's daily device lock for ${checkedIds.length} selected user(s)?`,
+                confirmLabel: "Clear Locks",
+                variant: "primary",
+              })
+            }
+          >
+            <RefreshCw size={13} /> Clear Daily Lock
+          </button>
+          <button
+            type="button"
+            className="btn-danger"
+            style={{ padding: "6px 10px", fontSize: 12 }}
+            onClick={() =>
+              setBulkConfirm({
+                action: "deactivate",
+                title: "Deactivate Selected Users",
+                description: `Deactivate ${checkedIds.length} selected user(s)? They will be unable to sign in until reactivated.`,
+                confirmLabel: "Deactivate",
+                variant: "danger",
+              })
+            }
+          >
+            <Ban size={13} /> Deactivate
+          </button>
+          <button
+            type="button"
+            onClick={() => setCheckedIds([])}
+            aria-label="Clear selection"
+            style={{
+              background: "none",
+              border: "none",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              padding: 4,
+              display: "flex",
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </AnimatedPresence>
     </div>
   );
 }

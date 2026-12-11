@@ -10,9 +10,10 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  text-rendering: optimizeSpeed;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  text-rendering: optimizeLegibility;
 }
 
 :root {
@@ -68,22 +69,22 @@
 }
 
 :root.light-mode {
-  --bg-deep:        #F0F4FF;
-  --bg-mid:         #E6EDFF;
+  --bg-deep:        #F3F7FF;
+  --bg-mid:         #EBF2FF;
   --bg-surface:     #FFFFFF;
 
-  --glass-a:        rgba(255, 255, 255, 0.82);
-  --glass-b:        rgba(255, 255, 255, 0.70);
-  --glass-c:        rgba(255, 255, 255, 0.55);
-  --glass-border:   rgba(255, 255, 255, 0.95);
-  --glass-inner:    rgba(255, 255, 255, 0.6);
+  --glass-a:        rgba(255, 255, 255, 0.78);
+  --glass-b:        rgba(255, 255, 255, 0.68);
+  --glass-c:        rgba(255, 255, 255, 0.56);
+  --glass-border:   rgba(148, 179, 240, 0.28);
+  --glass-inner:    rgba(255, 255, 255, 0.75);
 
-  --text-primary:   #0B1340;
-  --text-secondary: #2D3A66;
-  --text-muted:     #6272A4;
+  --text-primary:   #0F172A;
+  --text-secondary: #334155;
+  --text-muted:     #64748B;
 
   --emerald:        #2563EB;
-  --emerald-glow:   rgba(37, 99, 235, 0.20);
+  --emerald-glow:   rgba(37, 99, 235, 0.22);
   --emerald-dim:    rgba(37, 99, 235, 0.10);
   --cyan:           #4F46E5;
   --cyan-glow:      rgba(79, 70, 229, 0.20);
@@ -198,7 +199,6 @@ html, body {
   background: var(--bg-deep);
   color: var(--text-primary);
   min-height: 100vh;
-  -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
   line-height: 1.6;
 }
@@ -274,22 +274,16 @@ html, body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
 }
 
-/* ── Glass Card Components (GPU Accelerated) ── */
+/* ── Glass Card Components (Crisp Rasterization) ── */
 .glass-a {
   background: var(--glass-a);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border);
   border-radius: var(--r-lg);
   box-shadow: 0 4px 24px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.1);
-  transform: translate3d(0, 0, 0);
-  will-change: transform, opacity;
-  backface-visibility: hidden;
-  contain: content;
 }
 
 .glass-b {
@@ -299,10 +293,6 @@ html, body {
   border: 1px solid var(--glass-border);
   border-radius: var(--r-md);
   box-shadow: 0 2px 16px rgba(0,0,0,0.18), inset 0 1px 0 rgba(255,255,255,0.07);
-  transform: translate3d(0, 0, 0);
-  will-change: transform, opacity;
-  backface-visibility: hidden;
-  contain: content;
 }
 
 .glass-c {
@@ -312,9 +302,6 @@ html, body {
   border: 1px solid rgba(255,255,255,0.10);
   border-radius: var(--r-sm);
   box-shadow: 0 1px 10px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.05);
-  transform: translate3d(0, 0, 0);
-  will-change: transform, opacity;
-  backface-visibility: hidden;
 }
 
 /* Alias for legacy .card usage */
@@ -1444,35 +1431,54 @@ details.acc-panel .acc-panel-body {
   border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-/* ── Master-Detail Directory Layout ────────────────────────────────────────── */
+/* ── Master-Detail Directory Layout (Design 2 Two-Card Split) ── */
 .directory-split-layout {
   display: grid;
-  grid-template-columns: minmax(340px, 38%) 1fr;
+  grid-template-columns: minmax(340px, 1fr) 410px;
   gap: 18px;
-  min-height: 560px;
+  align-items: start;
 }
 
 .directory-list-pane {
-  background: var(--glass-a);
-  border: 1px solid var(--glass-border);
-  border-radius: 14px;
-  padding: 16px 14px;
+  background: rgba(15, 27, 54, 0.68);
+  border: 1px solid rgba(148, 187, 255, 0.14);
+  border-radius: 16px;
+  padding: 18px;
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
 }
-
-.directory-inspector-pane {
-  background: var(--glass-a);
-  border: 1px solid var(--glass-border);
-  border-radius: 14px;
-  padding: 20px 22px;
-  overflow-y: auto;
+:root.light-mode .directory-list-pane {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 12px 32px -8px rgba(37, 99, 235, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
-@media (max-width: 900px) {
+.directory-inspector-pane {
+  background: rgba(15, 27, 54, 0.68);
+  border: 1px solid rgba(148, 187, 255, 0.14);
+  border-radius: 16px;
+  padding: 22px;
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+  position: sticky;
+  top: 20px;
+}
+:root.light-mode .directory-inspector-pane {
+  background: rgba(255, 255, 255, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 12px 32px -8px rgba(37, 99, 235, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+@media (max-width: 1080px) {
   .directory-split-layout {
     grid-template-columns: 1fr;
-    min-height: auto;
+  }
+  .directory-inspector-pane {
+    position: static;
   }
 }
 
@@ -1557,3 +1563,387 @@ details.acc-panel .acc-panel-body {
 @media (max-width: 768px) {
   .show-mobile { display: block; }
 }
+
+/* ============================================================
+   PRODUCTION UI SYSTEM — TRANSITIONS, SKELETONS, RAIL & KNOB
+   ============================================================ */
+
+/* ── Smooth Fade-In / Fade-Out Enter & Exit Animations ── */
+@keyframes uiFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes uiFadeOut {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes uiBackdropIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes uiBackdropOut {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes uiModalIn {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.97); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes uiModalOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
+}
+@keyframes uiDrawerIn {
+  from { opacity: 0; transform: translate3d(28px, 0, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes uiDrawerOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to   { opacity: 0; transform: translate3d(28px, 0, 0); }
+}
+@keyframes uiPopoverIn {
+  from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.98); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes uiPopoverOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.98); }
+}
+@keyframes uiKnobIn {
+  from { opacity: 0; transform: translate3d(-10px, -50%, 0) scale(0.94); }
+  to   { opacity: 1; transform: translate3d(0, -50%, 0) scale(1); }
+}
+@keyframes uiKnobOut {
+  from { opacity: 1; transform: translate3d(0, -50%, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(-10px, -50%, 0) scale(0.94); }
+}
+
+.ui-fade-in     { animation: uiFadeIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ui-fade-out    { animation: uiFadeOut 170ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ui-backdrop-in { animation: uiBackdropIn 240ms ease forwards; }
+.ui-backdrop-out{ animation: uiBackdropOut 200ms ease forwards; }
+.ui-modal-in    { animation: uiModalIn 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ui-modal-out   { animation: uiModalOut 200ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ui-drawer-in   { animation: uiDrawerIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ui-drawer-out  { animation: uiDrawerOut 210ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ui-popover-in  { animation: uiPopoverIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ui-popover-out { animation: uiPopoverOut 180ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ui-knob-in     { animation: uiKnobIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ui-knob-out    { animation: uiKnobOut 180ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+
+/* ── Shimmer Skeletons (replaces circular spinner-ring) ── */
+@keyframes skeletonShimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skeleton-block {
+  border-radius: 10px;
+  background: linear-gradient(
+    90deg,
+    rgba(148, 187, 255, 0.06) 25%,
+    rgba(148, 187, 255, 0.14) 50%,
+    rgba(148, 187, 255, 0.06) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.5s infinite linear;
+}
+:root.light-mode .skeleton-block {
+  background: linear-gradient(
+    90deg,
+    rgba(37, 99, 235, 0.06) 25%,
+    rgba(37, 99, 235, 0.14) 50%,
+    rgba(37, 99, 235, 0.06) 75%
+  );
+  background-size: 200% 100%;
+}
+
+/* ── Focus Ring Discipline ── */
+.focus-ring:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 2px;
+}
+
+/* ── Resizable Admin Shell (True Design 2 Edge-to-Edge Rail + Edge Knob) ── */
+.admin-shell {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-height: 100vh;
+  position: relative;
+  background: radial-gradient(circle at 80% 10%, rgba(79, 142, 247, 0.10), transparent 45%),
+              linear-gradient(160deg, #070D1B 0%, #091224 55%, #060B18 100%);
+}
+:root.light-mode .admin-shell {
+  background:
+    radial-gradient(circle at 85% 12%, rgba(59, 130, 246, 0.10) 0%, transparent 42%),
+    radial-gradient(circle at 35% 88%, rgba(99, 102, 241, 0.08) 0%, transparent 48%),
+    linear-gradient(155deg, #F4F7FF 0%, #EAF1FF 52%, #EFF5FF 100%);
+}
+
+.admin-rail-wrapper {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  height: 100vh;
+  flex-shrink: 0;
+  display: flex;
+  align-items: stretch;
+  z-index: 40;
+}
+
+.admin-rail-spacer {
+  flex-shrink: 0;
+}
+.admin-rail-spacer.is-animating {
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.admin-rail-wrapper.is-animating {
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.admin-rail {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(180deg, #0E1B3D 0%, #0A1530 100%);
+  border-right: 1px solid rgba(148, 187, 255, 0.14);
+  padding: 20px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  color: #E2E8F0;
+}
+:root.light-mode .admin-rail {
+  background: linear-gradient(180deg, #102046 0%, #0B1736 100%);
+  border-right: 1px solid rgba(30, 58, 138, 0.28);
+  box-shadow: 4px 0 24px rgba(15, 23, 42, 0.08);
+}
+
+.admin-splitter {
+  width: 10px;
+  margin-left: -5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  user-select: none;
+  touch-action: none;
+  z-index: 35;
+}
+.admin-splitter::after {
+  content: "";
+  width: 3px;
+  height: 44px;
+  border-radius: 99px;
+  background: transparent;
+  transition: background 150ms ease, height 150ms ease;
+}
+.admin-splitter:hover::after,
+.admin-splitter.dragging::after {
+  background: var(--emerald);
+  height: 64px;
+  box-shadow: 0 0 12px var(--emerald-glow);
+}
+
+/* Collapsed Left-Edge Knob */
+.admin-edge-knob {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 16px 9px 16px 6px;
+  border-radius: 0 14px 14px 0;
+  background: rgba(12, 22, 44, 0.92);
+  border: 1px solid rgba(148, 187, 255, 0.18);
+  border-left: none;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  color: var(--text-primary);
+  cursor: pointer;
+  box-shadow: 6px 10px 30px rgba(0, 0, 0, 0.45);
+  transition: padding 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+:root.light-mode .admin-edge-knob {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(37, 99, 235, 0.22);
+}
+.admin-edge-knob:hover {
+  padding-right: 13px;
+  border-color: var(--emerald);
+  box-shadow: 6px 8px 32px var(--emerald-glow);
+}
+.admin-edge-knob-grip {
+  width: 3px;
+  height: 24px;
+  border-radius: 99px;
+  background: var(--emerald);
+  opacity: 0.9;
+}
+
+.admin-main {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 24px 32px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.admin-topbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.admin-surface {
+  background: rgba(15, 27, 54, 0.78);
+  border: 1px solid rgba(148, 187, 255, 0.18);
+  border-radius: 16px;
+  padding: 20px;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+:root.light-mode .admin-surface {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(203, 219, 248, 0.85);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 24px -6px rgba(37, 99, 235, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 1px 0 #FFFFFF;
+}
+
+.admin-glass-card {
+  background: rgba(15, 27, 54, 0.76);
+  border: 1px solid rgba(148, 187, 255, 0.18);
+  border-radius: 16px;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+:root.light-mode .admin-glass-card {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(203, 219, 248, 0.85);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 22px -6px rgba(37, 99, 235, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 1px 0 #FFFFFF;
+}
+
+.admin-split-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 1120px) {
+  .admin-split-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Sub-Tab Bar inside Workspaces (Design 2 Pill Switcher) ── */
+.admin-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  background: rgba(13, 24, 48, 0.80);
+  border: 1px solid rgba(148, 187, 255, 0.14);
+  backdrop-filter: blur(14px);
+  flex-wrap: wrap;
+}
+:root.light-mode .admin-subtabs {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.05);
+}
+.admin-subtab {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 150ms ease;
+  font-family: inherit;
+}
+.admin-subtab:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+.admin-subtab.active {
+  background: linear-gradient(135deg, #4F8EF7, #3B82F6);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(79, 142, 247, 0.35);
+}
+
+/* ── Overview Bento Grids ── */
+.overview-mid-grid {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+}
+.overview-bot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+@media (max-width: 1100px) {
+  .overview-mid-grid {
+    grid-template-columns: 1fr;
+  }
+  .overview-bot-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 868px) {
+  .admin-shell {
+    flex-direction: column;
+  }
+  .admin-rail-spacer {
+    display: none;
+  }
+  .admin-rail-wrapper {
+    position: static;
+    height: auto;
+    width: 100% !important;
+  }
+  .admin-rail {
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid rgba(148, 187, 255, 0.12);
+  }
+  .admin-main {
+    padding: 16px 14px 32px;
+  }
+  .admin-splitter,
+  .admin-edge-knob {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+

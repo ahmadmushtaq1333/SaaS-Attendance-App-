@@ -4,9 +4,10 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from apps.accounts.permissions import IsAdminUser
 from apps.courses.models import Course, Enrollment
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.contrib.auth import get_user_model
 from .serializers_admin import (
+    CourseAdminListSerializer,
     CourseAdminReadSerializer,
     CourseAdminWriteSerializer,
     EnrollmentAdminSerializer,
@@ -22,19 +23,79 @@ class AdminCourseViewSet(viewsets.ModelViewSet):
     def get_serializer_class(self):
         if self.action in ["create", "update", "partial_update"]:
             return CourseAdminWriteSerializer
+        if self.action == "list" and self.request.query_params.get("compact") == "true":
+            return CourseAdminListSerializer
         return CourseAdminReadSerializer
 
     def get_queryset(self):
+        is_compact = self.action == "list" and self.request.query_params.get("compact") == "true"
         queryset = Course.objects.select_related(
-            "institution", "department", "section"
-        ).prefetch_related(
-            "course_instructors__instructor",
-            "enrollments__student"
-        ).annotate(
+            "institution", "department", "section", "section__semester"
+        )
+        if is_compact:
+            queryset = queryset.prefetch_related("course_instructors__instructor")
+        else:
+            queryset = queryset.prefetch_related(
+                "course_instructors__instructor",
+                "enrollments__student"
+            )
+        queryset = queryset.annotate(
             enrollment_count=Count("enrollments", distinct=True)
         ).order_by("name")
         queryset = scope_for_admin(self.request.user, queryset)
+
+        inst_id = self.request.query_params.get("institution")
+        if inst_id:
+            queryset = queryset.filter(institution_id=inst_id)
+        dept_id = self.request.query_params.get("department")
+        if dept_id:
+            queryset = queryset.filter(department_id=dept_id)
+        search = self.request.query_params.get("search")
+        if search:
+            queryset = queryset.filter(
+                Q(name__icontains=search)
+                | Q(department__name__icontains=search)
+                | Q(course_instructors__instructor__email__icontains=search)
+                | Q(course_instructors__instructor__full_name__icontains=search)
+            ).distinct()
         return queryset
+
+    def perform_create(self, serializer):
+        from apps.accounts.services.audit_service import AuditLogService
+        course = serializer.save()
+        AuditLogService.log(
+            actor=self.request.user,
+            action="course_created",
+            target_type="Course",
+            target_id=course.id,
+            target_label=course.name,
+            institution=course.institution,
+        )
+
+    def perform_update(self, serializer):
+        from apps.accounts.services.audit_service import AuditLogService
+        course = serializer.save()
+        AuditLogService.log(
+            actor=self.request.user,
+            action="course_updated",
+            target_type="Course",
+            target_id=course.id,
+            target_label=course.name,
+            institution=course.institution,
+        )
+
+    def perform_destroy(self, instance):
+        from apps.accounts.services.audit_service import AuditLogService
+        c_id, c_name, c_inst = instance.id, instance.name, instance.institution
+        super().perform_destroy(instance)
+        AuditLogService.log(
+            actor=self.request.user,
+            action="course_deleted",
+            target_type="Course",
+            target_id=c_id,
+            target_label=c_name,
+            institution=c_inst,
+        )
 
 class AdminEnrollmentViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, IsAdminUser]

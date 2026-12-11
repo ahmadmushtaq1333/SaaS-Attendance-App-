@@ -14,8 +14,10 @@ import { useQrRotation } from "../hooks/useQrRotation";
 import { useSessionWebSocket } from "../hooks/useSessionWebSocket";
 import QrZoomModal from "../components/QrZoomModal";
 import QRCodeDisplay from "../components/QRCodeDisplay";
+import { useToast } from "../components/ui/ToastProvider";
 
 export default function Dashboard({ user, onViewReports }) {
+  const toast = useToast();
   const [courses, setCourses] = useState([]);
   const [activeSession, setActiveSession] = useState(null);
   const [sessionTimeLeft, setSessionTimeLeft] = useState(0);
@@ -219,7 +221,7 @@ export default function Dashboard({ user, onViewReports }) {
         action: currentStatus ? "absent" : "present",
       });
       fetchLiveReport();
-    } catch { alert("Failed to update student attendance status"); }
+    } catch { toast.error("Failed to update student attendance status."); }
   };
 
   const progressPct = Math.max(0, Math.min(100, (timeLeft / rotationInterval) * 100));

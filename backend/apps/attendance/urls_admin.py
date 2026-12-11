@@ -9,6 +9,6 @@ router = DefaultRouter()
 router.register("sessions", AdminSessionViewSet, basename="admin-sessions")
 
 urlpatterns = [
-    path("", include(router.urls)),
     path("sessions/reset/", AdminSessionResetView.as_view(), name="admin-session-reset"),
+    path("", include(router.urls)),
 ]

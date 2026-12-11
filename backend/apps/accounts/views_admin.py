@@ -60,6 +60,13 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if role:
             queryset = queryset.filter(role=role)
 
+        dept_id = self.request.query_params.get("department")
+        if dept_id:
+            queryset = queryset.filter(
+                Q(department_id=dept_id)
+                | Q(section__semester__department_id=dept_id)
+            )
+
         search = self.request.query_params.get("search")
         if search:
             queryset = queryset.filter(
@@ -83,20 +90,80 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             return None
         return super().paginate_queryset(queryset)
 
+    def perform_create(self, serializer):
+        from apps.accounts.services.audit_service import AuditLogService
+        created_user = serializer.save()
+        AuditLogService.log(
+            actor=self.request.user,
+            action="user_created",
+            target_type="User",
+            target_id=created_user.id,
+            target_label=created_user.email,
+            institution=created_user.get_institution,
+            metadata={"role": created_user.role},
+        )
+
+    def perform_update(self, serializer):
+        from apps.accounts.services.audit_service import AuditLogService
+        updated_user = serializer.save()
+        AuditLogService.log(
+            actor=self.request.user,
+            action="user_updated",
+            target_type="User",
+            target_id=updated_user.id,
+            target_label=updated_user.email,
+            institution=updated_user.get_institution,
+            metadata={"role": updated_user.role, "is_active": updated_user.is_active},
+        )
+
+    def perform_destroy(self, instance):
+        from apps.accounts.services.audit_service import AuditLogService
+        target_id = instance.id
+        target_email = instance.email
+        target_inst = instance.get_institution
+        super().perform_destroy(instance)
+        AuditLogService.log(
+            actor=self.request.user,
+            action="user_deleted",
+            target_type="User",
+            target_id=target_id,
+            target_label=target_email,
+            institution=target_inst,
+        )
+
     @action(detail=True, methods=["post"], url_path="reset-device")
     def reset_device(self, request, pk=None):
         user = self.get_object()
         from .models import DeviceBinding
         from .models.webauthn import WebAuthnCredential
+        from apps.accounts.services.audit_service import AuditLogService
         DeviceBinding.objects.filter(user=user).delete()
         WebAuthnCredential.objects.filter(user=user).delete()
+        AuditLogService.log(
+            actor=request.user,
+            action="reset_device",
+            target_type="User",
+            target_id=user.id,
+            target_label=user.email,
+            institution=user.get_institution,
+        )
         return Response({"message": f"Device binding and passkey reset successfully for {user.email}."})
 
     @action(detail=True, methods=["post"], url_path="reset-passkey")
     def reset_passkey(self, request, pk=None):
         user = self.get_object()
         from .models.webauthn import WebAuthnCredential
+        from apps.accounts.services.audit_service import AuditLogService
         deleted_count, _ = WebAuthnCredential.objects.filter(user=user).delete()
+        AuditLogService.log(
+            actor=request.user,
+            action="reset_passkey",
+            target_type="User",
+            target_id=user.id,
+            target_label=user.email,
+            institution=user.get_institution,
+            metadata={"deleted_count": deleted_count},
+        )
         return Response({
             "message": f"Passkey reset successfully for {user.email}. The student can register their new device on their next sign-in.",
             "deleted_count": deleted_count
@@ -107,9 +174,82 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         user = self.get_object()
         from .models import DailyDeviceLock
         from django.utils import timezone
-        today = timezone.now().date()
-        DailyDeviceLock.objects.filter(user=user, date=today).delete()
+        from apps.accounts.services.audit_service import AuditLogService
+        today = timezone.localdate()
+        deleted_count, _ = DailyDeviceLock.objects.filter(user=user, date=today).delete()
+        AuditLogService.log(
+            actor=request.user,
+            action="reset_daily_lock",
+            target_type="User",
+            target_id=user.id,
+            target_label=user.email,
+            institution=user.get_institution,
+            metadata={"date": today.isoformat(), "deleted_count": deleted_count},
+        )
         return Response({"message": f"Daily device lock reset successfully for {user.email}."})
+
+    @action(detail=False, methods=["post"], url_path="bulk-action")
+    def bulk_action(self, request):
+        user_ids = request.data.get("user_ids")
+        action_name = request.data.get("action")
+        allowed_actions = {
+            "activate",
+            "deactivate",
+            "verify_email",
+            "reset_passkey",
+            "reset_daily_lock",
+            "reset_device",
+        }
+
+        if not isinstance(user_ids, list) or len(user_ids) == 0:
+            return Response({"error": "user_ids must be a non-empty list."}, status=status.HTTP_400_BAD_REQUEST)
+        if action_name not in allowed_actions:
+            return Response({"error": f"Invalid bulk action '{action_name}'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        scoped_qs = self.get_queryset().filter(id__in=user_ids)
+        # Prevent admins from accidentally deactivating themselves
+        if action_name == "deactivate":
+            scoped_qs = scoped_qs.exclude(id=request.user.id)
+
+        target_users = list(scoped_qs)
+        if not target_users:
+            return Response({"error": "No eligible users found within your scope."}, status=status.HTTP_400_BAD_REQUEST)
+
+        target_ids = [u.id for u in target_users]
+        from .models import DeviceBinding, DailyDeviceLock
+        from .models.webauthn import WebAuthnCredential
+        from django.utils import timezone
+        from apps.accounts.services.audit_service import AuditLogService
+
+        if action_name == "activate":
+            User.objects.filter(id__in=target_ids).update(is_active=True)
+        elif action_name == "deactivate":
+            User.objects.filter(id__in=target_ids).update(is_active=False)
+        elif action_name == "verify_email":
+            User.objects.filter(id__in=target_ids).update(is_email_verified=True)
+        elif action_name == "reset_passkey":
+            WebAuthnCredential.objects.filter(user_id__in=target_ids).delete()
+        elif action_name == "reset_daily_lock":
+            today = timezone.localdate()
+            DailyDeviceLock.objects.filter(user_id__in=target_ids, date=today).delete()
+        elif action_name == "reset_device":
+            DeviceBinding.objects.filter(user_id__in=target_ids).delete()
+            WebAuthnCredential.objects.filter(user_id__in=target_ids).delete()
+
+        AuditLogService.log(
+            actor=request.user,
+            action="bulk_user_action",
+            target_type="UserBatch",
+            target_label=f"{action_name} ({len(target_ids)} users)",
+            metadata={"bulk_action": action_name, "count": len(target_ids), "user_ids": target_ids[:25]},
+        )
+
+        return Response({
+            "success": True,
+            "action": action_name,
+            "affected_count": len(target_ids),
+            "message": f"Applied '{action_name.replace('_', ' ')}' to {len(target_ids)} user(s).",
+        })
 
     @action(detail=False, methods=["post"], url_path="bulk-generate")
     def bulk_generate(self, request):

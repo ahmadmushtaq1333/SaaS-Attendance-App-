@@ -4,8 +4,14 @@ import { ArrowLeft, AlertTriangle, FileSpreadsheet, Sliders, Users } from "lucid
 import { exportAttendanceExcel } from "../utils/exportExcel";
 import SessionOverridePanel from "../components/SessionOverridePanel";
 import DashboardActionCard from "../components/DashboardActionCard";
+import ConfirmModal from "../components/ui/ConfirmModal";
+import { SkeletonPage } from "../components/ui/Skeleton";
+import { useToast } from "../components/ui/ToastProvider";
 
 export default function Reports({ courseId: initialCourseId, onBack }) {
+  const toast = useToast();
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingSession, setDeletingSession] = useState(false);
   const [courses, setCourses] = useState([]);
   const [activeCourseId, setActiveCourseId] = useState(initialCourseId || "");
   const [report, setReport] = useState(null);
@@ -88,7 +94,7 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
       });
       setSessionAttendance(prev => prev.map(s => s.id === studentId ? { ...s, isPresent: !currentStatus } : s));
       fetchReports();
-    } catch { alert("Failed to override attendance status"); }
+    } catch { toast.error("Failed to override attendance status."); }
   };
 
   const handleBulkOverride = async (studentIds, action) => {
@@ -118,22 +124,35 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
     }
   };
 
-  const deleteSession = async () => {
+  const deleteSession = () => {
     if (!selectedSessionId) return;
-    if (!window.confirm("Delete this session? All attendance records will be lost.")) return;
+    setConfirmDeleteOpen(true);
+  };
+
+  const confirmDeleteSession = async () => {
+    if (!selectedSessionId) return;
+    setDeletingSession(true);
     try {
       await API.delete(`/sessions/${selectedSessionId}/`);
-      setSelectedSessionId(""); fetchReports();
-    } catch { alert("Failed to delete session."); }
+      toast.success("Session deleted.");
+      setConfirmDeleteOpen(false);
+      setSelectedSessionId("");
+      fetchReports();
+    } catch {
+      toast.error("Failed to delete session.");
+    } finally {
+      setDeletingSession(false);
+    }
   };
 
   const downloadExcel = async () => {
     if (!report) return;
     try {
       await exportAttendanceExcel(report, courses, activeCourseId);
+      toast.success("Excel report exported.");
     } catch (err) {
       console.error("Excel export failed:", err);
-      alert("Export failed: " + (err?.message || "Unknown error"));
+      toast.error("Export failed: " + (err?.message || "Unknown error"));
     }
   };
 
@@ -159,6 +178,16 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        title="Delete Attendance Session"
+        description="Delete this session? All recorded attendance entries for it will be permanently lost."
+        confirmLabel="Delete Session"
+        variant="danger"
+        loading={deletingSession}
+        onConfirm={confirmDeleteSession}
+        onCancel={() => !deletingSession && setConfirmDeleteOpen(false)}
+      />
 
       {/* Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
@@ -202,10 +231,7 @@ export default function Reports({ courseId: initialCourseId, onBack }) {
       {error && <div className="alert alert-warning"><AlertTriangle size={16} />{error}</div>}
 
       {loading ? (
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16, padding: "60px 0" }}>
-          <div className="spinner-ring" />
-          <p className="text-meta">Loading course metrics…</p>
-        </div>
+        <SkeletonPage />
       ) : (
         <>
           {/* KPI Cards */}

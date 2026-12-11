@@ -9,6 +9,7 @@ from apps.institutions.serializers_admin import (
 class NestedInstructorSerializer(serializers.Serializer):
     id = serializers.IntegerField(source="instructor.id", read_only=True)
     email = serializers.EmailField(source="instructor.email", read_only=True)
+    full_name = serializers.CharField(source="instructor.full_name", read_only=True)
     is_primary = serializers.BooleanField(read_only=True)
 
 class NestedStudentSerializer(serializers.ModelSerializer):
@@ -19,6 +20,22 @@ class NestedStudentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Enrollment
         fields = ("enrollment_id", "student_id", "email")
+
+class CourseAdminListSerializer(serializers.ModelSerializer):
+    institution = InstitutionAdminSerializer(read_only=True)
+    department = DepartmentAdminSerializer(read_only=True)
+    section = SectionAdminSerializer(read_only=True)
+    instructors = NestedInstructorSerializer(source="course_instructors", many=True, read_only=True)
+    enrollment_count = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = Course
+        fields = (
+            "id", "name", "institution", "department",
+            "section", "instructors", "enrollment_count", "created_at"
+        )
+        read_only_fields = ("id", "created_at")
+
 
 class CourseAdminReadSerializer(serializers.ModelSerializer):
     institution = InstitutionAdminSerializer(read_only=True)

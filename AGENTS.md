@@ -71,6 +71,11 @@
    - Replicated sessions are always persisted as completed (`is_replicated=True`, `expiry_time < now`) and guarded in serializers/QR views so they never launch in the Live QR panel.
    - Added teacher-controlled conflict resolution (`ask`, `create_new`, `merge`, `replace`) with `Asia/Karachi`-aware same-day lookup (excluding `source_session`) and custom target date/time scheduling (`0005_alter_attendancesession_start_time.py`).
    - Updated `ReplicateAttendanceButton.jsx`, `SessionOverridePanel.jsx`, `Reports.jsx`, `Dashboard.jsx`, and `SessionsPanel.jsx` with accessible modal controls, date/time presets, conflict resolution cards, and automatic UI refresh.
+8. **Admin Console Redesign, Smooth Transitions & Production Hardening:**
+   - Redesigned `AdminDashboard.jsx` around a draggable, collapsible left navigation rail (`AdminSidebarRail.jsx`) that collapses to full-width mode into a left-edge knob handle, paired with an executive `AdminOverviewPanel.jsx` (real 7-day telemetry, needs-attention queue, department health, live QR sessions, and audit activity).
+   - Flattened Admin workspaces (`UsersPanel.jsx`, `CoursesPanel.jsx`, `InstitutionsPanel.jsx`, `SessionsPanel.jsx`, `AdminReportsPanel.jsx`), added server-side User Directory pagination + multi-select bulk actions (`POST /api/admin/users/bulk-action/`), multi-instructor course drawer (`CourseDrawer.jsx`), and real Bell notifications (`NotificationsPopover.jsx`) & `SettingsDrawer.jsx`.
+   - Replaced `spinner-ring` loaders with shimmering `Skeleton` loaders, added `AnimatedPresence` enter/exit fade transitions, and replaced all `window.confirm()` / `alert()` dialogs with `ConfirmModal` and `ToastProvider`.
+   - Added backend `AdminAuditLog` (`0014_adminauditlog.py`), `GET /api/admin/stats/`, `GET /api/auth/notifications/`, fixed `/api/admin/sessions/reset/` URL precedence, and aligned `DailyDeviceLock` to `timezone.localdate()`.
 
 ---
 

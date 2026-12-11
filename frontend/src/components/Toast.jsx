@@ -23,7 +23,7 @@ export default function Toast({ message, type = "info", onClose, duration = 3000
 
   const typeConfig = {
     success: { icon: CheckCircle, color: 'var(--emerald)' },
-    error: { icon: AlertCircle, color: 'var(--red)' },
+    error: { icon: AlertCircle, color: 'var(--danger)' },
     info: { icon: Info, color: 'var(--cyan)' }
   };
   

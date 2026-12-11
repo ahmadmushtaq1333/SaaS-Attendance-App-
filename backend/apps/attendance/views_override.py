@@ -66,6 +66,16 @@ class AttendanceOverrideView(views.APIView):
                 return Response({"error": "Invalid action choice"}, status=status.HTTP_400_BAD_REQUEST)
 
         if results["success"]:
+            from apps.accounts.services.audit_service import AuditLogService
+            AuditLogService.log(
+                actor=request.user,
+                action="attendance_override",
+                target_type="AttendanceSession",
+                target_id=session.id,
+                target_label=f"{session.course.name} ({action} x{len(results['success'])})",
+                institution=session.course.institution,
+                metadata={"action": action, "student_ids": results["success"][:50]},
+            )
             try:
                 from .services.websocket_service import broadcast_roster_override
                 present_count = AttendanceRecord.objects.filter(session=session).count()

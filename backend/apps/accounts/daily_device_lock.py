@@ -31,7 +31,7 @@ class DailyDeviceLockService:
 
         from .models import DailyDeviceLock
 
-        today = timezone.now().date()
+        today = timezone.localdate()
 
         # --- Direction 1: Has THIS fingerprint already been used by a different account today? ---
         try:
