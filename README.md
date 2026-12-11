@@ -52,89 +52,83 @@
 ## 📖 Comprehensive System Documentation
 
 ### 1. Secure Live Attendance (Anti-Proxy System)
-**What it does:** Allows teachers to take attendance instantly without calling out names. It guarantees that only students physically present in the room can mark themselves as attending.
-**How it works:** When a teacher starts a class, the system generates a live QR code on the teacher's screen. This QR code automatically refreshes every **10 seconds**. Because the code changes so quickly, a student cannot simply take a photo of it and send it to a friend at home—by the time the friend tries to scan it, the code has already expired.
+**What it does:** Allows teachers to take attendance instantly without calling out names, guaranteeing that only students physically present in the room can mark themselves attending.
+**How it works:** When a teacher starts a class (with optional lecture topic and per-course remembered duration), the system generates a live QR code that auto-rotates every **10 seconds or 5 seconds** (toggleable live). Teachers can also trigger **Force Rotate** (`?force=1`), which immediately invalidates previous tokens beyond the 5-second grace window so photographed codes fail instantly, **Pause/Resume** scanning mid-lecture, extend time in **+5m** increments, or launch **Projector Mode** / **Quick Roll-Call Grid** fallback. An atomic `409 Conflict` guard prevents duplicate live sessions per course.
 
-### 2. Biometric Passkeys (WebAuthn / FIDO2) & Device Binding
-**What it does:** Ensures that one student equals one authenticated device using hardware-backed biometrics — Fingerprint, PIN, Pattern, Face Unlock (Android), Touch ID / Face ID (iOS/macOS), or Windows Hello.
-**How it works:** When a student logs in, the platform auto-triggers a biometric prompt after a 750 ms warm-up delay (so Android FIDO daemon has time to initialise). The WebAuthn challenge-response is validated server-side using `py-webauthn`. Challenges are stored in a **MySQL-backed shared cache** so all Gunicorn workers see the same state — preventing the cross-worker "challenge expired" failure that affected multi-process deployments. Each student is bound to exactly 1 active passkey; re-registering on a new device automatically replaces the old credential. If a student loses their phone, administrators have a one-click **Reset Passkey** button in the admin dashboard. The full flow is covered by **38 automated regression tests**.
+### 2. Biometric Passkeys (WebAuthn / FIDO2) & Platform-Aware Device Binding
+**What it does:** Ensures one student equals one authenticated device using hardware-backed biometrics — Fingerprint, PIN, Pattern, Face Unlock (Android), Touch ID / Face ID (iOS/macOS), or Windows Hello — while supporting native hardware binding on the React Native mobile app (`X-Client-Platform: mobile`).
+**How it works:** When a student logs in on the web, the platform auto-triggers a biometric prompt after a 750 ms warm-up delay. WebAuthn challenges are validated server-side using `py-webauthn` and stored in a **MySQL-backed shared cache** so multi-worker deployments share state cleanly. Daily device locks (`DailyDeviceLock`) prevent account switching on the same device within a day. Administrators have one-click **Reset Passkey**, **Reset Device**, and **Clear Daily Lock** controls, backed by **38 automated WebAuthn regression tests**.
 
-### 3. Smart Attendance Alerts & Bulk Emails
-**What it does:** Automatically identifies students who are missing too many classes and allows the teacher to warn them with a single click, saving hours of manual email drafting.
-**How it works:** The system calculates every student's attendance percentage and categorizes them into three risk tiers:
+### 3. Smart Attendance Alerts, Cooldowns & Weekly Teacher Digests
+**What it does:** Automatically flags students below the global **75%** attendance threshold and lets instructors preview, customize, and dispatch targeted warnings without spamming students.
+**How it works:** Students are categorized into three risk tiers using a single source of truth across backend and frontend:
 - 🔴 **Critical:** Below 25% attendance.
 - 🟠 **Severe:** Between 25% and 50% attendance.
 - 🟡 **Warning:** Between 50% and 75% attendance.
-Instead of sending 50 individual emails to 50 failing students (which wastes time and email quotas), the system groups them by tier. When the teacher clicks "Send Bulk Notice", the system sends exactly **one** generic email (e.g., *"Your attendance has fallen below 25%"*) and securely places all relevant students in the BCC (Blind Carbon Copy) field so they cannot see each other's emails.
+Teachers can preview warning emails before sending, attach an **optional custom instructor note**, and include each student's real standing and exact consecutive classes needed to recover. Every dispatch is tracked in `NotificationLog` with a **24-hour anti-spam cooldown** (`429` protection with explicit override) and real-time Celery task status polling. Teachers can also opt into automated Monday **Weekly At-Risk Digest** emails (or send an instant digest) from the Settings drawer.
 
-### 4. Admin Control & Excel Data Imports
-**What it does:** Allows school administrators to quickly set up the system by uploading spreadsheets of students and teachers, rather than typing them in one by one.
-**How it works:** An admin uploads an Excel file. Before saving anything, the system performs a "Dry Run" (a safe practice run). It checks every row to ensure emails are valid, no duplicates exist, and everyone is assigned to the correct department. If it spots a mistake (like a typo in an email), it highlights the exact row so the admin can fix it. If everything is perfect, it creates all the accounts at once.
+### 4. Admin Console, Audit Logging & Excel Data Imports
+**What it does:** Gives institution administrators a fast, collapsible-rail console with real 7-day telemetry, paginated user directory with bulk actions, multi-instructor course management, and safe Excel onboarding.
+**How it works:** Admins can upload `.xlsx` spreadsheets with a full **Dry Run** validation step that highlights row-level errors before committing, manage multi-instructor courses via `CourseDrawer`, monitor live sessions, review Bell notifications, and audit sensitive actions (`AdminAuditLog`).
 
-### 5. Multi-Tier Hierarchy (Institutions & Departments)
-**What it does:** Keeps data organized. The system isn't just a flat list of people; it understands the real-world structure of a school.
-**How it works:** The data is structured like a tree: `Institution (e.g., MIT)` ➔ `Department (e.g., Computer Science)` ➔ `Semester (e.g., Fall 2026)` ➔ `Section (e.g., Section A)` ➔ `Students`. This ensures that a teacher in the Science department only sees their specific Science students, keeping the software clean, secure, and fast.
+### 5. Multi-Tier Hierarchy & Multi-Tenant Architecture
+**What it does:** Organizes multiple universities and institutions cleanly in one platform without leaking branding or data across tenants.
+**How it works:** Data follows a 4-level tree: `Institution` ➔ `Department` ➔ `Semester` ➔ `Section` ➔ `Students`. All Excel (`.xlsx`), CSV (`.csv`), and Print/PDF attendance exports dynamically pull institution, department, semester, section, and instructor metadata from the course with unified registration-number sorting.
 
 ### 6. Real-Time Live Feed (WebSockets & Django Channels)
-**What it does:** Allows instructors to watch attendance mark in real time without refreshing or constantly polling the server.
-**How it works:** When a teacher opens an active session, the browser connects to an asynchronous WebSocket stream (`/ws/sessions/<id>/`) secured via JWT cookies. As soon as a student scans the QR code, Django Channels broadcasts the scan event across the session's group. The teacher's roster instantly updates with a checkmark and live counter with zero network lag, backed by an adaptive polling fallback if the network interrupts.
+**What it does:** Streams student scans, manual overrides, and session updates (pause, extend, topic edits, stop) to the teacher's browser with zero page reloads.
+**How it works:** Opening a live session connects to `/ws/sessions/<id>/` authenticated via HTTPOnly JWT cookies or `?token=` query fallback. Incoming scans appear immediately in the searchable **Live Class Roster** and animated **Live Scan Feed** (with late-window badges), backed by lightweight `/api/sessions/<id>/roster/` adaptive polling and automatic `InMemoryChannelLayer` fallback if Redis is unavailable.
 
-### 7. Asynchronous Task Queue (Celery + Redis)
-**What it does:** Decouples long-running operations—such as sending bulk attendance warning emails to dozens or hundreds of at-risk students—from the HTTP request/response cycle.
-**How it works:** When a teacher triggers tier warning emails, the HTTP endpoint delegates the dispatch to a Celery background worker queue backed by Redis and returns immediately with a task ID. Instructors never experience screen freezing or gateway timeouts, and Celery retries failed dispatches automatically.
+### 7. Asynchronous Task Queue (Celery + Redis) & Attendance Replication
+**What it does:** Offloads warning emails and weekly digests to Celery workers (with automatic synchronous eager fallback) and supports safe attendance replication across sessions.
+**How it works:** Teachers can replicate a completed or live session into the same course (`Theory → Theory`) or an admin-linked course (`Theory ↔ Lab` via `CourseLink`) with custom date/time scheduling and explicit conflict resolution (`Add as New Class`, `Merge Missing Students`, or confirmed `Replace Existing Class`).
 
-### 8. Client-Side QR Rendering Optimization
-**What it does:** Minimizes server CPU load and network payload during fast 10-second anti-cheat QR rotations.
-**How it works:** Instead of the server rendering heavy 40KB base64 PNG images every 10 seconds, the API delivers a lightweight JSON token payload. The teacher's browser dynamically renders crisp, vector-quality QR codes on an HTML5 canvas locally via the `qrcode` library, slashing bandwidth consumption by ~95%.
+### 8. Client-Side QR Rendering & Smooth Modular UI
+**What it does:** Minimizes server CPU/bandwidth during rapid 5s/10s QR rotations while keeping dashboard navigation crisp and flicker-free.
+**How it works:** The backend returns lightweight UUID token payloads rendered locally onto an HTML5 `<canvas>` via `qrcode` (~95% payload reduction). Both Admin and Teacher consoles use `FadeSwitch` / `AnimatedPresence` fade transitions, shimmering `Skeleton` loaders, stale-while-revalidate tab caching, and browser URL/Back-button history syncing.
 
 ---
 
 ## ✨ Features
 
-### 👨‍🏫 Teacher Dashboard
+### 👨‍🏫 Teacher Console (7 Routed Tabs)
 | Feature | Description |
 |---------|-------------|
-| 🟢 **Live QR Sessions** | Start attendance sessions with a dynamic, zoomable QR code displayed to students |
-| ⚡ **WebSocket Live Feed** | Real-time push updates via Django Channels — scans reflect instantly on the roster with zero polling latency |
-| 🔄 **Anti-Cheat QR Rotation** | QR token auto-rotates every **10 seconds** — screenshots cannot be shared |
-| 🖼️ **Client-Side QR Canvas** | High-performance HTML5 canvas QR rendering eliminates server image rasterization and payload bloat |
-| ⏱️ **Custom Session Duration** | Type any duration in minutes or use quick presets (15m, 30m, 1h, 2h…) |
-| 📊 **Live Scan Counter** | Real-time count of scans and attendance percentage during the session |
-| ✅ **Manual Override** | Mark any student present or absent manually from the live dashboard |
-| ⚠️ **Risk Alerts** | Automatic alerts for students below 75% attendance threshold |
-| 📜 **Session History** | View all past sessions and re-open or delete them |
-| 📧 **Async Warning Queue** | One-click bulk warning notices dispatched asynchronously via Celery without UI blocking |
-| 🔍 **QR Zoom / Fullscreen** | Click the QR code to expand it for projection display |
+| 📊 **Overview Board** | Real KPIs (courses, live status, sessions this week, at-risk count), 1-tap Quick-Start Class bar, Needs Attention queue, and real 7-session course sparklines |
+| 🟢 **Live QR Presentation** | Two-column Live view with **10s / 5s** rotation toggle, true **Force Rotate** (`?force=1`), **Pause / Resume**, **+5m extend**, inline lecture topic, and late-window badge |
+| ⚡ **Searchable Live Roster & Scan Feed** | Real-time WebSocket scan stream, search (`/`), status filters (`All / Present / Absent`), Reg No. vs Recent Scans sort, and 1-click optimistic attendance toggles |
+| 🔍 **Projector Mode & Roll-Call Grid** | Fullscreen focus-trapped QR modal (`Q`) with live counts & last-scanned toast, plus a full-screen tap-to-toggle Roll-Call grid for Wi-Fi/camera fallback |
+| 👤 **Student 360 Drawer** | Click any student from Overview, Live, Alerts, or Reports to inspect attendance ring, safety margin ("safe to miss / needed to recover"), full session timeline with inline overrides, and notice history |
+| ⚠️ **Smart Alerts v2** | Tier filter chips (`Critical / Severe / Warning`), email preview modal with **optional custom instructor note**, 24h anti-spam cooldowns, delivery status polling, and weekly digest preferences |
+| 📜 **Paginated History & Undo Safety** | Filter past sessions by course, date range, or topic; edit topics inline; replicate to same/linked courses; soft-delete with **10-second Undo toast** and Activity Log restore |
+| 📈 **Reports, Trends & Multi-Tenant Exports** | Segmented Summary Roster, silent Session Override panel, SVG attendance trend line & weekday breakdown, and `.xlsx` / `.csv` / Print-PDF export driven dynamically by Institution metadata |
+| ⌨️ **Command Palette & URL Sync** | `Ctrl/Cmd+K` quick switcher (`Q` zoom QR, `R` force rotate, `/` focus roster search) plus browser Back/Forward and F5 refresh persistence |
 
-### 👨‍🎓 Student Portal
+### 👨‍🎓 Student Portal & Mobile App
 | Feature | Description |
 |---------|-------------|
-| 📷 **QR Scanner** | Camera-based QR scan using the browser — no app download required |
-| ✔️ **Instant Confirmation** | Live feedback on successful attendance marking |
-| 🔒 **Token Validation** | Server-side validation with rotating tokens prevents replay attacks |
-| 📴 **Offline Mode** | Attendance scans are queued locally when offline and synced automatically on reconnect |
-| 📱 **PWA Install** | The app is installable as a Progressive Web App for a native app experience |
+| 📷 **QR Scanner (Web & Mobile)** | In-browser camera QR scanner (PWA) and dedicated React Native / Expo mobile app (`/mobile`, pre-built APK in `/preview/quorum.apk`) |
+| ✔️ **Instant Confirmation & Safety Calculator** | Live scan feedback plus personal attendance standing showing how many classes can be safely missed or must be attended to stay above 75% |
+| 🔒 **Token Validation & Biometrics** | Server-side rotating token check (rejects paused, expired, or force-rotated codes) paired with WebAuthn passkeys (web) or hardware device binding (mobile) |
+| 📴 **Offline Mode & PWA** | Scans queued in IndexedDB when offline and synced automatically upon reconnect |
 
-### 🛡️ Admin Panel
+### 🛡️ Admin Console
 | Feature | Description |
 |---------|-------------|
+| 🎛️ **Collapsible Sidebar Rail & Executive Overview** | Draggable left navigation rail that collapses to a left-edge knob, paired with 7-day telemetry, needs-attention queue, department health, and live QR monitoring |
 | 🏫 **Institution Hierarchy** | Full tree management: Institution → Department → Semester → Section |
-| 👥 **User Management** | Create, edit, and delete teacher/student accounts with hierarchical filtering |
-| 🔽 **Hierarchical Filtering** | Filter users by Institution → Department → Semester → Section via cascading dropdowns |
-| 📂 **Excel Bulk Import** | Upload an `.xlsx` spreadsheet to bulk-create students and assign them to a section |
-| 🎲 **Bulk Account Generation** | Generate N student accounts with auto-incremented emails and random passwords |
-| 📚 **Course Management** | Assign courses to sections and instructors; enroll students |
-| 📅 **Session Monitoring** | View all active and past attendance sessions across the platform |
-| 🔑 **Email Verification Control** | Manually trigger or bypass verification for bulk-created accounts |
-| 🔓 **Device & Passkey Management** | Clear Daily Locks, reset Device Bindings, and reset student Biometric Passkeys |
+| 👥 **Paginated User Directory** | Server-side search, cascading hierarchy filters, auto-derived registration numbers, and multi-select bulk actions |
+| 📂 **Excel Bulk Import & Generation** | Dry-run validated `.xlsx` uploads and batch student account generation assigned directly to a section |
+| 📚 **Multi-Instructor Courses & Links** | Slide-over `CourseDrawer` for multi-instructor assignments, student enrollment, and `CourseLink` (`Theory ↔ Lab`) replication pairing |
+| 🔓 **Security & Audit Controls** | Clear Daily Locks, reset Device Bindings, reset Biometric Passkeys, inspect Bell notifications, and track actions via `AdminAuditLog` |
 
 ### 📈 Reports & Analytics
 | Feature | Description |
 |---------|-------------|
-| 📊 **Per-Course Reports** | Full attendance breakdown per student per session |
-| 🚨 **Defaulters List** | Automated list of students below 75% threshold |
-| 📥 **CSV Export** | One-click download of attendance data as a spreadsheet |
-| 🔄 **Session-Level Override** | Retroactively correct attendance for any session |
+| 📊 **Per-Course Reports & Date Filtering** | Full attendance matrix with registration numbers, tier standing, safety metrics, and optional `date_from` / `date_to` filtering |
+| 📉 **Attendance Trends & Weekday Breakdown** | Interactive SVG session-by-session rate chart vs the 75% reference line, best/lowest session callouts, and weekday averages |
+| 📥 **Multi-Tenant Excel, CSV & Print-PDF** | Export full matrices or single-session roll-call sheets branded dynamically with each institution's name, department, semester, section, and instructor |
+| 🔄 **Silent Session Override** | Retroactive single or bulk Present/Absent corrections with zero page flicker, accessible checkboxes, and full audit logging |
 
 ### 🔐 Authentication & Security
 | Feature | Description |
@@ -233,46 +227,52 @@ SaaS-Attendance-App/
 ├── backend/
 │   ├── apps/
 │   │   ├── accounts/
-│   │   │   ├── authentication.py      # CookieJWTAuthentication (reads access_token cookie)
-│   │   │   ├── models.py              # CustomUser with role + section FK hierarchy
-│   │   │   ├── serializers.py         # UserSerializer + CustomTokenObtainPairSerializer
-│   │   │   ├── serializers_admin.py   # Admin-facing serializers with computed_ fields
-│   │   │   ├── views_auth.py          # Login (cookie), refresh
-│   │   │   ├── views_otp.py           # OTP verify
+│   │   │   ├── authentication.py      # CookieJWTAuthentication (cookie + bearer fallback)
+│   │   │   ├── models/                # CustomUser, WebAuthnCredential, DailyDeviceLock, AdminAuditLog
+│   │   │   ├── serializers.py         # UserSerializer + platform-aware JWT login serializer
+│   │   │   ├── serializers_admin.py   # Admin-facing serializers with computed fields
+│   │   │   ├── views_auth.py          # Login (cookie), refresh, logout, profile
+│   │   │   ├── views_otp.py           # OTP verification
 │   │   │   ├── views_password.py      # Password reset
-│   │   │   ├── views_device.py        # Device binding management
-│   │   │   ├── views_admin.py         # AdminUserViewSet: CRUD, bulk generate, Excel import
+│   │   │   ├── views_device.py        # Device binding & daily lock management
+│   │   │   ├── views_webauthn.py      # WebAuthn passkey registration & verification
+│   │   │   ├── views_teacher.py       # Teacher activity & deleted-session restore feed
+│   │   │   ├── views_admin.py         # AdminUserViewSet: CRUD, bulk actions, Excel import
+│   │   │   ├── views_admin_stats.py   # Admin 7-day telemetry & role-aware notifications
 │   │   │   ├── urls.py                # /auth/* routes
 │   │   │   └── permissions.py         # IsTeacher, IsStudent, IsAdminUser
 │   │   ├── attendance/
-│   │   │   ├── models.py              # AttendanceSession, QRToken, AttendanceRecord
-│   │   │   ├── consumers.py           # WebSocket consumer for live attendance streaming
+│   │   │   ├── models.py              # AttendanceSession (soft-delete, topic, pause), QRToken, AttendanceRecord
+│   │   │   ├── consumers.py           # WebSocket consumer for live scans, overrides & session updates
 │   │   │   ├── routing.py             # Channels WebSocket URL routing
-│   │   │   ├── middleware.py          # WebSocket JWT cookie & query token auth
-│   │   │   ├── qr_service.py          # QR token rotation and generation
+│   │   │   ├── middleware.py          # WebSocket JWT cookie & ?token= query auth
+│   │   │   ├── qr_service.py          # QR token rotation & true force-invalidation
 │   │   │   ├── services/
-│   │   │   │   └── websocket_service.py # Broadcast dispatcher for real-time events
-│   │   │   ├── views_sessions.py      # Session CRUD + lightweight QR token rotation
-│   │   │   ├── views_marking.py       # QR scan validation + live WebSocket broadcast
-│   │   │   └── views_override.py      # Retroactive correction + broadcast
+│   │   │   │   ├── replication_service.py # Same-course & CourseLink session replication
+│   │   │   │   └── websocket_service.py   # Safe broadcast dispatcher for real-time events
+│   │   │   ├── views_sessions.py      # Session CRUD, PATCH pause/extend/topic, restore, roster, QR
+│   │   │   ├── views_marking.py       # QR scan validation, offline sync & live WebSocket broadcast
+│   │   │   └── views_override.py      # Atomic bulk attendance override + audit log
 │   │   ├── courses/
-│   │   │   ├── models.py              # Course, Enrollment, CourseInstructor
+│   │   │   ├── models.py              # Course, Enrollment, CourseInstructor, CourseLink
 │   │   │   ├── services.py            # Course management service layer
-│   │   │   └── views_admin.py         # Course & enrollment management
+│   │   │   └── views_admin.py         # Course, link & enrollment management
 │   │   ├── institutions/
 │   │   │   └── models.py              # Institution, Department, Semester, Section
 │   │   └── reports/
-│   │       ├── services.py            # Report generation logic
-│   │       ├── tasks.py               # Celery async background email notification tasks
-│   │       └── views.py               # Per-course reports, async tier notices, task status
-│   ├── shared/                        # Shared utility layer (email, rate limiting, utils)
+│   │       ├── models.py              # NotificationLog (cooldowns), TeacherNotificationPreference
+│   │       ├── email_templates.py     # Global 75% tier templates, instructor notes & weekly digest
+│   │       ├── services.py            # Report metrics, cooldown checks & email dispatch
+│   │       ├── tasks.py               # Celery async warning & weekly digest tasks
+│   │       └── views.py               # Overview, course reports, Student 360, alerts, digest prefs
+│   ├── shared/                        # Shared utilities (attendance safety calc, rate limiting, cookies)
 │   ├── attendance_saas/
 │   │   ├── asgi.py                    # ASGI entrypoint for Daphne & Channels
 │   │   ├── celery.py                  # Celery application initialization
 │   │   ├── settings/
-│   │   │   ├── base.py                # Shared settings (Channels, Celery, JWT, CORS)
+│   │   │   ├── base.py                # Shared settings (Channels, Celery + Beat, JWT, CORS)
 │   │   │   ├── dev.py                 # SQLite dev config (in-memory Channels, eager Celery)
-│   │   │   └── prod.py                # MySQL + Redis Channels + Celery workers
+│   │   │   └── prod.py                # MySQL + Redis/InMemory fallback + Celery workers
 │   │   └── urls.py                    # Root URL routing
 │   ├── manage.py
 │   └── requirements.txt
@@ -285,41 +285,51 @@ SaaS-Attendance-App/
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── QRCodeDisplay.jsx      # High-performance client-side QR canvas renderer
-│   │   │   ├── QrZoomModal.jsx        # Fullscreen QR projection modal
-│   │   │   ├── AccordionSection.jsx   # Reusable collapsible section
-│   │   │   ├── DashboardActionCard.jsx# Reusable dashboard UI cards
-│   │   │   ├── RoleRouter.jsx         # Role-based route protection
-│   │   │   ├── ProgressRing.jsx       # Circular progress visualization
-│   │   │   ├── Sparkline.jsx          # Sparkline charts for analytics
-│   │   │   └── admin/
-│   │   │       ├── UsersPanel.jsx     # User CRUD + hierarchical filter dropdowns
-│   │   │       ├── CoursesPanel.jsx   # Course & enrollment management
-│   │   │       ├── InstitutionsPanel.jsx # Inst → Dept → Semester → Section tree
-│   │   │       ├── SessionsPanel.jsx  # Session monitoring across all institutions
-│   │   │       └── ExcelImportPanel.jsx  # .xlsx bulk import with batch assignment
+│   │   │   ├── QrZoomModal.jsx        # Focus-trapped Projector Mode fullscreen QR modal
+│   │   │   ├── AttendanceAlertsPanel.jsx # Smart Alerts v2 with preview, notes & cooldowns
+│   │   │   ├── ReplicateAttendanceButton.jsx # Session replication & conflict modal
+│   │   │   ├── SessionOverridePanel.jsx # Accessible bulk/single override table
+│   │   │   ├── DashboardActionCard.jsx # Accessible launcher cards
+│   │   │   ├── NotificationsPopover.jsx # Role-aware live Bell popover
+│   │   │   ├── SettingsDrawer.jsx     # Theme, profile & teacher weekly digest controls
+│   │   │   ├── RoleRouter.jsx         # Role-based workspace router
+│   │   │   ├── ui/                    # AnimatedPresence/FadeSwitch, ConfirmModal, Skeleton, ToastProvider
+│   │   │   ├── teacher/               # RosterPanel, RollCallModal, StudentDrawer, AttendanceTrendsPanel, ExportModal, CommandPalette, TierBadge
+│   │   │   └── admin/                 # AdminSidebarRail, AdminOverviewPanel, UsersPanel, CoursesPanel, CourseDrawer, InstitutionsPanel, SessionsPanel, ExcelImportPanel
+│   │   ├── constants/
+│   │   │   ├── events.js              # Auth event names
+│   │   │   └── riskTiers.js           # Single source of truth for 75% threshold & tier tokens
 │   │   ├── hooks/
-│   │   │   ├── useQrRotation.js       # Auto-rotation timer with token UUID
-│   │   │   └── useSessionWebSocket.js # Real-time session WebSocket hook with reconnects
+│   │   │   ├── useQrRotation.js       # Auto-rotation, 10s/5s switch & force-rotate hook
+│   │   │   ├── useSessionWebSocket.js # Real-time session WebSocket hook with ?token= fallback
+│   │   │   ├── useTeacherRoute.js     # Zero-dependency browser URL/Back-button tab sync
+│   │   │   └── useTeacherSession.js   # Centralized teacher session, roster & scan-feed state
 │   │   ├── pages/
-│   │   │   ├── Login.jsx              # Auth page (email + password)
-│   │   │   ├── EmailVerification.jsx  # OTP verification page for new accounts
-│   │   │   ├── ForgotPassword.jsx     # OTP-based password reset flow
-│   │   │   ├── AdminDashboard.jsx     # Admin panel shell with 5-tab navigation
-│   │   │   ├── Dashboard.jsx          # Teacher dashboard (live roster, QR, WebSockets)
-│   │   │   ├── Reports.jsx            # Analytics & reports page
-│   │   │   └── Scanner.jsx            # Student QR scanner with offline queue
+│   │   │   ├── Login.jsx              # Auth page (password + WebAuthn biometric flow)
+│   │   │   ├── EmailVerification.jsx  # OTP verification page
+│   │   │   ├── ForgotPassword.jsx     # OTP password reset flow
+│   │   │   ├── AdminDashboard.jsx     # Admin console with collapsible sidebar rail
+│   │   │   ├── Dashboard.jsx          # Delegates to TeacherConsole
+│   │   │   ├── teacher/               # TeacherConsole, OverviewTab, LiveTab, CoursesTab, HistoryTab, ActivityTab
+│   │   │   ├── Reports.jsx            # Segmented Summary / Override / Trends & Exports page
+│   │   │   └── Scanner.jsx            # Student QR scanner with offline queue & safety calculator
 │   │   ├── services/
 │   │   │   ├── api.js                 # Axios instance + queued silent refresh interceptor
 │   │   │   └── offline.js             # IndexedDB queue for offline attendance scans
 │   │   ├── utils/
-│   │   │   └── date.js                # Date formatting helpers
-│   │   ├── App.jsx                    # Root router, auth state, logout listener
-│   │   ├── index.css                  # Full design system (glass, tokens, animations)
+│   │   │   ├── date.js                # UTC-safe date formatting helpers
+│   │   │   ├── exportExcel.js         # Multi-tenant Excel (.xlsx) & CSV generators
+│   │   │   ├── studentSort.js         # Shared registration-number natural sort
+│   │   │   └── teacherCache.js        # Stale-while-revalidate tab cache (clears on logout)
+│   │   ├── App.jsx                    # Root shell, navbar, LiveNavBadge & route state
+│   │   ├── index.css                  # Design system (crisp glass tokens, transitions, print CSS)
 │   │   └── main.jsx                   # React entry point
 │   ├── nginx.conf                     # Nginx config for Docker deployment
 │   ├── Dockerfile                     # Frontend Docker image
 │   ├── vercel.json                    # Vercel SPA rewrite rules
 │   └── package.json
+├── mobile/                            # React Native / Expo TypeScript student mobile app
+├── preview/quorum.apk                 # Pre-built Android APK artifact
 ├── docker-compose.yml                 # Multi-service local stack (Django + MySQL + React)
 ├── erd.mmd                            # Entity-relationship diagram (Mermaid source)
 ├── erd.png                            # Entity-relationship diagram (rendered)
@@ -366,10 +376,14 @@ The Entity-Relationship Diagram is available in the repository:
 | `Section` | `name`, `semester` (FK) | Class section. Students are assigned here. |
 | `Course` | `name`, `institution`, `department`, `section` (FK) | Academic course, optionally scoped to a section. |
 | `CourseInstructor` | `course`, `instructor`, `is_primary` | Many-to-many between courses and teachers. |
+| `CourseLink` | `source_course`, `target_course`, `link_type` | Bidirectional pairing (`Theory ↔ Lab`) for cross-course attendance replication. |
 | `Enrollment` | `student`, `course` | Many-to-many student-course enrollment. Unique per student+course. |
-| `AttendanceSession` | `course`, `expiry_time` | A live QR session with rotating tokens. |
-| `QRToken` | `session`, `token_uuid`, `expiry_time` | Rolling 10-second token. Only the latest is valid. |
-| `AttendanceRecord` | `enrollment`, `session`, `timestamp` | One record per enrollment per session. Unique constraint prevents duplicates. |
+| `AttendanceSession` | `course`, `start_time`, `expiry_time`, `topic`, `is_paused`, `deleted_at`, `is_replicated` | Live or replicated session with soft-delete (`ActiveSessionManager`), lecture topic, and pause support. |
+| `QRToken` | `session`, `token_uuid`, `expiry_time` | Rolling 5s/10s token; immediately invalidated on Force Rotate or Pause. |
+| `AttendanceRecord` | `enrollment`, `session`, `timestamp`, `sync_status` | One record per enrollment per session. Unique constraint prevents duplicates. |
+| `NotificationLog` | `course`, `student`, `tier`, `custom_note`, `status`, `sent_at` | Tracks dispatched warning emails for 24h anti-spam cooldowns and Student 360 history. |
+| `TeacherNotificationPreference` | `teacher`, `weekly_digest_enabled`, `last_digest_sent_at` | Stores teacher opt-in and last delivery time for weekly at-risk digests. |
+| `AdminAuditLog` | `actor`, `institution`, `action`, `target_type`, `target_id`, `metadata` | Immutable audit trail for admin & teacher overrides, session deletes/restores, and notices. |
 
 ---
 
@@ -462,8 +476,11 @@ python manage.py migrate
 # Create a superuser (admin account)
 python manage.py createsuperuser
 
-# Start the development server
-python manage.py runserver
+# Start the ASGI development server (supports HTTP + WebSockets)
+daphne -b 127.0.0.1 -p 8000 attendance_saas.asgi:application
+
+# Run the full backend test suite (172 tests)
+python manage.py test apps.attendance apps.reports apps.courses apps.accounts
 ```
 
 > **Note:** In development, emails (OTP codes) are printed to the terminal console instead of being sent. Check your terminal output when testing email verification.
@@ -508,25 +525,42 @@ http://localhost:8000/api/schema/swagger-ui/
 
 | Method | Endpoint | Description | Auth |
 |--------|----------|-------------|------|
-| `GET` | `/api/auth/courses/` | List teacher's assigned courses | Teacher |
-| `POST` | `/api/sessions/` | Create a new attendance session | Teacher |
-| `GET` | `/api/sessions/` | List sessions for teacher's courses | Teacher |
-| `DELETE` | `/api/sessions/{id}/` | Delete a session | Teacher |
-| `POST` | `/api/attendance/scan/` | Mark attendance via QR token | Student |
-| `POST` | `/api/attendance/override/` | Manually toggle a student's attendance | Teacher |
-| `GET` | `/api/reports/course/{id}/` | Full course attendance report | Teacher/Admin |
-| `GET` | `/api/reports/course/{id}/csv/` | Download report as CSV | Teacher/Admin |
+| `GET` | `/api/auth/courses/` | List teacher's assigned courses with hierarchy, counts & linked courses | Teacher |
+| `GET` | `/api/auth/notifications/` | Role-aware in-app Bell notifications | ✅ |
+| `GET` | `/api/auth/teacher-activity/` | Teacher audit log & restorable deleted sessions | Teacher |
+| `POST` | `/api/sessions/` | Create a live session (atomic `409` duplicate guard, 1–480m clamp, optional `topic`) | Teacher |
+| `GET` | `/api/sessions/` | List/paginate sessions (`?course=`, `?active=1`, `?date_from=`, `?date_to=`, `?search=`, `?page=`) | Teacher |
+| `PATCH` | `/api/sessions/{id}/` | Update session `topic`, toggle `is_paused`, or extend via `extend_minutes` | Teacher |
+| `DELETE` | `/api/sessions/{id}/` | Soft-delete session (logged to audit trail; supports Undo) | Teacher |
+| `POST` | `/api/sessions/{id}/restore/` | Restore a soft-deleted attendance session | Teacher |
+| `GET` | `/api/sessions/{id}/roster/` | Lightweight live roster (enrolled students, present flags & scan times) | Teacher |
+| `GET` | `/api/sessions/{id}/qr/` | Fetch rotating QR token (`?interval=5\|10`, `?lightweight=1`, `?force=1`) | Teacher |
+| `POST` | `/api/sessions/{id}/stop/` | Immediately end session and broadcast WebSocket termination | Teacher |
+| `POST` | `/api/sessions/replicate/` | Replicate attendance to same or linked course (`ask`, `create_new`, `merge`, `replace`) | Teacher |
+| `POST` | `/api/attendance/mark/` | Mark attendance via rotating QR token | Student |
+| `POST` | `/api/attendance/sync/` | Sync offline-queued student scans | Student |
+| `POST` | `/api/attendance/override/` | Atomic single/bulk Present or Absent override | Teacher |
+| `GET` | `/api/reports/teacher/overview/` | Aggregated teacher KPIs, needs-attention queue & 7-session sparklines | Teacher |
+| `GET` | `/api/reports/course/{id}/` | Full course report (`?date_from=`, `?date_to=`, registration numbers, rates, meta) | Teacher/Admin |
+| `GET` | `/api/reports/course/{id}/student/{student_id}/` | Student 360 profile (timeline, safety margin, notice history) | Teacher/Admin |
+| `POST` | `/api/reports/notify-tier/` | Dispatch bulk tier warnings (optional `custom_note`, 24h cooldown) | Teacher/Admin |
+| `POST` | `/api/reports/notify-student/` | Dispatch single-student warning (optional `custom_note`, 24h cooldown) | Teacher/Admin |
+| `GET` | `/api/reports/task-status/{task_id}/` | Poll async Celery email delivery status | ✅ |
+| `GET/PATCH` | `/api/reports/teacher/digest-preferences/` | Get or toggle weekly teacher at-risk digest email | Teacher |
+| `POST` | `/api/reports/teacher/digest-send/` | Send an on-demand weekly digest email immediately | Teacher |
 
 ### Admin Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| `GET` | `/api/admin/stats/` | Executive overview telemetry, department health & audit activity |
 | `GET/POST` | `/api/admin/institutions/` | List / create institutions |
 | `GET/PUT/DELETE` | `/api/admin/institutions/{id}/` | Get / update / delete institution |
-| `GET/POST` | `/api/admin/users/` | List / create users |
+| `GET/POST` | `/api/admin/users/` | Paginated user directory & user creation |
+| `POST` | `/api/admin/users/bulk-action/` | Multi-select bulk verify/activate/delete actions |
 | `POST` | `/api/admin/users/bulk_generate/` | Generate N accounts with auto emails |
-| `POST` | `/api/admin/users/import_file/` | Bulk import from `.xlsx` spreadsheet |
-| `GET/POST` | `/api/admin/courses/` | List / create courses |
+| `POST` | `/api/admin/users/import_file/` | Bulk import from `.xlsx` spreadsheet (with dry-run validation) |
+| `GET/POST` | `/api/admin/courses/` | List / create multi-instructor courses |
 | `GET/POST` | `/api/admin/enrollments/` | List / create enrollments |
 
 ---
