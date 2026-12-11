@@ -67,27 +67,11 @@ def get_bulk_tier_email(
     stats_html = ""
     if student_stats:
         pct = student_stats.get("attendance_percentage", 0)
-        attended = student_stats.get("attended_count", 0)
-        total = student_stats.get("total_sessions", 0)
-        needed = student_stats.get("needed_to_recover", 0)
-        stats_plain = (
-            f"\nYour Current Standing: {pct}% ({attended} of {total} sessions attended).\n"
-            + (
-                f"To reach 75%, you need to attend the next {needed} consecutive session(s).\n"
-                if needed > 0
-                else ""
-            )
-        )
-        recovery_line = (
-            f'<p style="margin: 6px 0 0 0; font-size: 13px; color: #334155;">'
-            f"To recover to <strong>75%</strong>, you must attend the next <strong>{needed}</strong> consecutive session(s).</p>"
-            if needed > 0
-            else ""
-        )
+        stats_plain = f"\nCurrent Attendance: {pct}%.\n"
         stats_html = (
             f'<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 15px;margin:14px 0;">'
-            f'<div style="font-size:14px;color:#0f172a;">Current Standing: <strong>{pct}%</strong> ({attended} / {total} sessions)</div>'
-            f"{recovery_line}</div>"
+            f'<div style="font-size:14px;color:#0f172a;">Current Attendance: <strong>{pct}%</strong></div>'
+            f"</div>"
         )
 
     note_plain = f"\nNote from {instr_label}:\n\"{clean_note}\"\n" if clean_note else ""

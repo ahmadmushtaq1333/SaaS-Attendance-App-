@@ -65,7 +65,7 @@
 - 🔴 **Critical:** Below 25% attendance.
 - 🟠 **Severe:** Between 25% and 50% attendance.
 - 🟡 **Warning:** Between 50% and 75% attendance.
-Teachers can preview warning emails before sending, attach an **optional custom instructor note**, and include each student's real standing and exact consecutive classes needed to recover. Every dispatch is tracked in `NotificationLog` with a **24-hour anti-spam cooldown** (`429` protection with explicit override) and real-time Celery task status polling. Teachers can also opt into automated Monday **Weekly At-Risk Digest** emails (or send an instant digest) from the Settings drawer.
+Teachers can preview warning emails before sending, attach an **optional custom instructor note**, and include each student's current attendance percentage. Every dispatch is tracked in `NotificationLog` with a **24-hour anti-spam cooldown** (`429` protection with explicit override) and real-time Celery task status polling. Teachers can also opt into automated Monday **Weekly At-Risk Digest** emails (or send an instant digest) from the Settings drawer.
 
 ### 4. Admin Console, Audit Logging & Excel Data Imports
 **What it does:** Gives institution administrators a fast, collapsible-rail console with real 7-day telemetry, paginated user directory with bulk actions, multi-instructor course management, and safe Excel onboarding.

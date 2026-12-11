@@ -477,8 +477,8 @@ export default function AttendanceAlertsPanel({
                     Subject: [{previewTarget.tier}] Attendance Warning: {selectedCourse?.name}
                   </div>
                   <p style={{ margin: "0 0 6px" }}>
-                    Each student receives their personalised standing (e.g.{" "}
-                    <strong>{previewTarget.students[0]?.attendance_percentage}%</strong> attendance and exact recovery classes needed) along with your institution's official warning guidance.
+                    Each student receives their current attendance percentage (e.g.{" "}
+                    <strong>{previewTarget.students[0]?.attendance_percentage}%</strong>) along with your institution's official warning guidance.
                   </p>
                   {customNote.trim() && (
                     <div

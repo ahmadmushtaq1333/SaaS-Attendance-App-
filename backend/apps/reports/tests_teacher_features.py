@@ -112,6 +112,13 @@ class TeacherReportsAndAlertsTests(APITestCase):
         self.assertEqual(res1.data["notified"], [self.student_risk.email])
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn("Office 204 before Friday", mail.outbox[0].body)
+        self.assertIn("0.0%", mail.outbox[0].body)
+        self.assertNotIn("recover", mail.outbox[0].body.lower())
+        self.assertNotIn("consecutive", mail.outbox[0].body.lower())
+        html_alt = mail.outbox[0].alternatives[0][0]
+        self.assertIn("0.0%", html_alt)
+        self.assertNotIn("recover", html_alt.lower())
+        self.assertNotIn("consecutive", html_alt.lower())
         self.assertEqual(NotificationLog.objects.filter(course=self.course, status="sent").count(), 1)
 
         # Second bulk send within 24h hits 429 cooldown
