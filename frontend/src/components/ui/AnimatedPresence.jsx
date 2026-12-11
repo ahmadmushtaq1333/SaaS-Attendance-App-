@@ -51,55 +51,45 @@ export default function AnimatedPresence({
 }
 
 /**
- * Smoothly fades out the previous view before fading in the next view whenever `activeKey` changes.
+ * Smoothly fades out the previous view (without unmounting/remounting it mid-exit)
+ * before fading in the next view whenever `activeKey` changes.
  */
 export function FadeSwitch({
   activeKey,
-  fadeOutDuration = 160,
+  fadeOutDuration = 165,
   className = "",
   style,
   children,
 }) {
   const [displayKey, setDisplayKey] = useState(activeKey);
-  const [exitingSnapshot, setExitingSnapshot] = useState(null);
   const [lastLiveNode, setLastLiveNode] = useState(children);
 
-  useEffect(() => {
-    if (activeKey === displayKey && !exitingSnapshot) {
-      setLastLiveNode(children);
-    }
-  }, [activeKey, displayKey, exitingSnapshot, children]);
+  const isTransitioningOut = activeKey !== displayKey;
 
   useEffect(() => {
-    if (activeKey === displayKey) {
-      setExitingSnapshot(null);
-      return;
+    if (!isTransitioningOut) {
+      setLastLiveNode(children);
     }
-    setExitingSnapshot({ key: displayKey, node: lastLiveNode });
+  }, [isTransitioningOut, children]);
+
+  useEffect(() => {
+    if (!isTransitioningOut) return;
     const timer = setTimeout(() => {
       setDisplayKey(activeKey);
-      setExitingSnapshot(null);
-      setLastLiveNode(children);
     }, fadeOutDuration);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey, displayKey, fadeOutDuration]);
-
-  const isTransitioningOut = activeKey !== displayKey;
-  const renderedNode = isTransitioningOut
-    ? (exitingSnapshot?.node ?? lastLiveNode)
-    : children;
+  }, [activeKey, isTransitioningOut, fadeOutDuration]);
 
   return (
     <div
-      key={isTransitioningOut ? `exit-${displayKey}` : `enter-${displayKey}`}
+      key={displayKey}
       className={`${isTransitioningOut ? "ui-fade-out" : "ui-fade-in"} ${className}`.trim()}
       style={{
         ...(isTransitioningOut ? { pointerEvents: "none" } : null),
         ...style,
       }}
     >
-      {renderedNode}
+      {isTransitioningOut ? lastLiveNode : children}
     </div>
   );
 }

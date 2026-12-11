@@ -14,7 +14,7 @@ import { FadeSwitch } from "../components/ui/AnimatedPresence";
 const TAB_META = {
   overview: {
     breadcrumb: "Overview",
-    title: "System Overview",
+    title: "Overview",
     searchPlaceholder: "Search users or courses…",
     ctaLabel: "New Course",
   },
@@ -140,22 +140,25 @@ export default function AdminDashboard({
         onOpenSettings={onOpenSettings}
         onLogout={onLogout}
         counts={stats?.counts || {}}
+        lightMode={lightMode}
+        setLightMode={setLightMode}
+        notificationsProps={notificationsProps}
       />
 
       <div className="admin-main">
         {/* Top Header — lightweight theme-aware glass controls so primary Blue CTA leads */}
         <header className="admin-topbar">
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 4 }}>
               {meta.breadcrumb}
             </div>
-            <h1 style={{ margin: 0, fontSize: 25, fontWeight: 800, letterSpacing: -0.5, color: "var(--text-primary)" }}>
+            <h1 className="admin-page-title" style={{ margin: 0, fontWeight: 800, letterSpacing: -0.5, color: "var(--text-primary)" }}>
               {meta.title}
             </h1>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", position: "relative" }}>
-            <div style={{ position: "relative", width: "min(250px, 60vw)" }}>
+          <div className="admin-topbar-actions">
+            <div className="admin-search-box">
               <Search
                 size={14}
                 style={{
@@ -193,6 +196,7 @@ export default function AdminDashboard({
             {setLightMode && (
               <button
                 type="button"
+                className="hide-mobile-admin"
                 onClick={() => setLightMode(!lightMode)}
                 title={lightMode ? "Switch to Dark Mode" : "Switch to Light Mode"}
                 aria-label="Theme toggle"
@@ -219,6 +223,7 @@ export default function AdminDashboard({
               <>
                 <button
                   type="button"
+                  className="hide-mobile-admin"
                   data-notif-trigger="true"
                   title="Notifications"
                   aria-label="Notifications"
@@ -277,7 +282,7 @@ export default function AdminDashboard({
             {showCta && (
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-primary admin-header-cta"
                 onClick={handleHeaderCTA}
                 style={{ padding: "9px 16px", fontSize: 13, borderRadius: 10, fontWeight: 600 }}
               >

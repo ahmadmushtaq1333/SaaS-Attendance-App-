@@ -219,7 +219,7 @@ export default function UserDirectory({
               setBulkConfirm({
                 action: "reset_passkey",
                 title: "Reset Selected Passkeys",
-                description: `Reset WebAuthn passkeys for ${checkedIds.length} selected user(s)?`,
+                description: `Reset biometric passkeys for ${checkedIds.length} selected user(s)?`,
                 confirmLabel: "Reset Passkeys",
                 variant: "danger",
               })

@@ -79,7 +79,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
           value={selectedCourseId}
           onChange={(e) => setSelectedCourseId(e.target.value)}
           disabled={loadingCourses || courses.length === 0}
-          style={{ width: "auto", minWidth: 260, padding: "8px 12px", fontSize: 13 }}
+          style={{ width: "min(100%, 340px)", minWidth: 0, flex: "1 1 220px", padding: "8px 12px", fontSize: 13 }}
         >
           {courses.length === 0 ? (
             <option value="">No courses available</option>
@@ -105,7 +105,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
 
       {/* Summary Cards */}
       {report && (
-        <div className="admin-kpi-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+        <div className="admin-kpi-grid">
           <div className="admin-glass-card" style={{ padding: 16 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--emerald)", fontSize: 12, fontWeight: 700 }}>
               <Users size={15} /> Enrolled Students

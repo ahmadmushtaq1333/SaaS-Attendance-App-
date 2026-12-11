@@ -185,7 +185,7 @@ export default function AdminOverviewPanel({ stats, loading, onRefresh, onNaviga
           style={{ padding: "7px 13px", fontSize: 12, borderRadius: 10 }}
         >
           <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-          {loading ? "Syncing…" : "Refresh Telemetry"}
+          {loading ? "Refreshing…" : "Refresh"}
         </button>
       </div>
 
@@ -305,7 +305,7 @@ export default function AdminOverviewPanel({ stats, loading, onRefresh, onNaviga
                 </div>
               )}
 
-              <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: "100%", height: 185, overflow: "visible" }}>
+              <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: "100%", height: "auto", maxHeight: 195, display: "block", overflow: "visible" }}>
                 <defs>
                   <linearGradient id="overviewAreaGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#2563EB" stopOpacity="0.30" />
@@ -409,11 +409,11 @@ export default function AdminOverviewPanel({ stats, loading, onRefresh, onNaviga
                   e.currentTarget.style.transform = "none";
                 }}
               >
-                <span style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                  <row.Icon size={15} color={row.iconColor} />
-                  {row.title}
+                <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: "1 1 160px" }}>
+                  <row.Icon size={15} color={row.iconColor} style={{ flexShrink: 0 }} />
+                  <span style={{ minWidth: 0 }}>{row.title}</span>
                 </span>
-                <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                   <span
                     style={{
                       fontSize: 11,
@@ -548,10 +548,10 @@ export default function AdminOverviewPanel({ stats, loading, onRefresh, onNaviga
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: "var(--text-primary)" }}>
-                Recent Admin Activity
+                Recent Activity
               </h3>
               <p style={{ margin: "2px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
-                Immutable security &amp; audit trail
+                Latest changes and updates
               </p>
             </div>
             <ShieldCheck size={15} color="var(--emerald)" />

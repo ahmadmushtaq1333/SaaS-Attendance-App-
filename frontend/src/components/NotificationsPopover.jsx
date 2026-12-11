@@ -43,13 +43,7 @@ export default function NotificationsPopover({
       duration={180}
       enterClass="ui-popover-in"
       exitClass="ui-popover-out"
-      style={{
-        position: "absolute",
-        top: "calc(100% + 10px)",
-        right: 0,
-        zIndex: 300,
-        width: "min(360px, calc(100vw - 24px))",
-      }}
+      className="notifications-popover-wrap"
     >
       <div
         ref={panelRef}

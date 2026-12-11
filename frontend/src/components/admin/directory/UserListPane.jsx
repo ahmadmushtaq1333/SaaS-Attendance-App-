@@ -67,8 +67,8 @@ export default function UserListPane({
                 color: isActive ? tab.color : "var(--text-secondary)",
                 border: isActive ? `1px solid ${tab.color}55` : "1px solid transparent",
                 borderRadius: 7,
-                padding: "7px 4px",
-                fontSize: 12,
+                padding: "6px 2px",
+                fontSize: 11,
                 fontWeight: isActive ? 700 : 500,
                 cursor: "pointer",
                 display: "flex",
@@ -76,10 +76,13 @@ export default function UserListPane({
                 alignItems: "center",
                 gap: 2,
                 fontFamily: "inherit",
+                minWidth: 0,
                 transition: "all 140ms ease",
               }}
             >
-              <span>{tab.label}</span>
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
+                {tab.label}
+              </span>
               <span
                 style={{
                   fontSize: 10,
@@ -135,7 +138,7 @@ export default function UserListPane({
             className="form-input"
             value={departmentFilter}
             onChange={(e) => setDepartmentFilter(e.target.value)}
-            style={{ flex: 1, minWidth: 120, padding: "6px 8px", fontSize: 12 }}
+            style={{ flex: "1 1 130px", minWidth: 0, padding: "6px 8px", fontSize: 12 }}
           >
             <option value="all">All Departments</option>
             {departments.map((d) => (
@@ -149,7 +152,7 @@ export default function UserListPane({
             className="form-input"
             value={sortOption}
             onChange={(e) => setSortOption(e.target.value)}
-            style={{ flex: 1, minWidth: 120, padding: "6px 8px", fontSize: 12 }}
+            style={{ flex: "1 1 130px", minWidth: 0, padding: "6px 8px", fontSize: 12 }}
           >
             <option value="newest">Newest First</option>
             <option value="oldest">Oldest First</option>

@@ -71,7 +71,7 @@ export default function SettingsDrawer({
                 Workspace Settings
               </h2>
               <p style={{ margin: "2px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
-                Preferences, appearance, and account security
+                Appearance and account details
               </p>
             </div>
             <button
@@ -111,7 +111,7 @@ export default function SettingsDrawer({
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <Shield size={15} color="var(--purple)" />
               <span style={{ fontSize: 13, color: "var(--text-secondary)", textTransform: "capitalize" }}>
-                Role: {user?.is_superuser ? "System Superuser" : user?.role}
+                Role: {user?.is_superuser ? "Administrator" : user?.role === "teacher" ? "Faculty" : user?.role || "Member"}
               </span>
             </div>
             {user?.institution_name && (
@@ -138,7 +138,7 @@ export default function SettingsDrawer({
             <div>
               <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>Theme Appearance</div>
               <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                Currently using {lightMode ? "Light Glass" : "Midnight Dark"}
+                Currently using {lightMode ? "Light mode" : "Dark mode"}
               </div>
             </div>
             <button
@@ -152,30 +152,29 @@ export default function SettingsDrawer({
             </button>
           </div>
 
-          {/* Security & Biometric Status */}
-          <div
-            style={{
-              background: "var(--glass-a)",
-              border: "1px solid var(--glass-border)",
-              borderRadius: 14,
-              padding: 16,
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Fingerprint size={16} color="var(--emerald)" />
-              <span style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
-                Security & Session
-              </span>
+          {user?.role === "student" && (
+            <div
+              style={{
+                background: "var(--glass-a)",
+                border: "1px solid var(--glass-border)",
+                borderRadius: 14,
+                padding: 16,
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Fingerprint size={16} color="var(--emerald)" />
+                <span style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
+                  Passkey Access
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+                Linked biometric passkeys: {passkeysCount}.
+              </p>
             </div>
-            <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              {user?.role === "student"
-                ? `Registered WebAuthn passkeys: ${passkeysCount}. Daily device locks reset automatically at local midnight (Asia/Karachi).`
-                : "HTTPOnly JWT cookie rotation is active. Administrative actions are logged to the immutable audit trail."}
-            </p>
-          </div>
+          )}
 
           <div style={{ marginTop: "auto", paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
             <button
