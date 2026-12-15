@@ -86,6 +86,9 @@
    - Prioritized explicit `Authorization: Bearer` headers over stale cross-site cookies in `CookieJWTAuthentication`, cleaned up `LogoutView` HTTPS cookie expiry headers, exposed `is_staff` on `UserSerializer`, enforced `scope_for_admin` in `_get_authorized_course`, and made `CourseAdminWriteSerializer` instructor sync atomic & deduplicated.
    - Fixed session numbering/count accuracy with deterministic `(start_time, id)` tie-breaking across all serializers, chronological `date_from` offsets in `CourseReportView`, `session__deleted_at__isnull=True` filtering in `AdminStatsView` & `NotificationsView`, and `HistoryTab.jsx` cache invalidation + page clamping.
    - Eliminated N+1 query storms across `TeacherOverviewView`, `AdminStatsView`, `StudentAttendanceReportView`, `NotificationsView`, `AdminSessionViewSet`, `AttendanceSessionCreateView`, `UserCoursesView`, and `MarkAttendanceView` (`AttendanceRecord.save()` / `clean()`), added composite DB indexes (`0007_add_performance_indexes.py`), and verified with 208 backend tests (including O(1) query-count assertions) + Node frontend unit tests.
+11. **WebAuthn Overlapping Challenge Race Fix (Sentry #11ff33ee):**
+   - Eliminated `InvalidAuthenticationResponse: Client data challenge was not expected challenge` caused by an uncancelled 750ms auto-trigger timer racing with manual taps on Android (`Login.jsx`, `webauthn.js`): added timer cancellation, an in-flight ceremony ref lock, and `AbortController` signal support.
+   - Upgraded `WebAuthnService` (`webauthn_service.py`, `views_webauthn.py`) to track a bounded pool of up to 3 unexpired server-issued challenges scoped per `(user, jti)` with constant-time matching and full single-use wipe on success, downgraded expected client 400 rejections to `WARNING` logs, and added regression tests in `tests_webauthn_regression.py` (84/84 WebAuthn tests passing).
 
 ---
 

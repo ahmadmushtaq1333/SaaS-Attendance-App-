@@ -12,6 +12,10 @@ from .services.webauthn_service import WebAuthnService
 from rest_framework_simplejwt.tokens import RefreshToken
 import json
 from webauthn import options_to_json
+from webauthn.helpers.exceptions import (
+    InvalidAuthenticationResponse,
+    InvalidRegistrationResponse,
+)
 from shared.cookie_utils import get_cookie_policy
 
 logger = logging.getLogger(__name__)
@@ -64,7 +68,7 @@ class WebAuthnRegistrationChallengeView(APIView, PreAuthMixin):
 
         from .services.webauthn_service import RP_ID, ORIGIN
         logger.info("[WebAuthn] Register challenge issued: user=%s rp_id=%s origin=%s", user.email, RP_ID, ORIGIN)
-        options = WebAuthnService.generate_registration_challenge(user)
+        options = WebAuthnService.generate_registration_challenge(user, jti=jti)
         return Response(json.loads(options_to_json(options)))
 
 
@@ -99,9 +103,13 @@ class WebAuthnRegistrationVerifyView(APIView, PreAuthMixin):
             return response
 
         try:
-            verification = WebAuthnService.verify_registration(user, response_data)
+            verification = WebAuthnService.verify_registration(user, response_data, jti=jti)
+        except (InvalidRegistrationResponse, ValueError) as e:
+            # Expected client/ceremony rejection (e.g. dismissed/expired/mismatched challenge)
+            logger.warning("[WebAuthn] Registration rejected for user=%s : %s", user.email, str(e))
+            # Token NOT consumed — student can retry
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            # Log exact py_webauthn rejection so it appears in Railway / Sentry
             logger.error("[WebAuthn] Registration FAILED for user=%s : %s", user.email, str(e), exc_info=True)
             # Token NOT consumed — student can retry
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
@@ -151,7 +159,7 @@ class WebAuthnAuthenticationChallengeView(APIView, PreAuthMixin):
 
         from .services.webauthn_service import RP_ID, ORIGIN
         logger.info("[WebAuthn] Auth challenge issued: user=%s rp_id=%s origin=%s", user.email, RP_ID, ORIGIN)
-        options = WebAuthnService.generate_authentication_challenge(user)
+        options = WebAuthnService.generate_authentication_challenge(user, jti=jti)
         return Response(json.loads(options_to_json(options)))
 
 
@@ -186,9 +194,13 @@ class WebAuthnAuthenticationVerifyView(APIView, PreAuthMixin):
             return response
 
         try:
-            verification = WebAuthnService.verify_authentication(user, response_data)
+            verification = WebAuthnService.verify_authentication(user, response_data, jti=jti)
+        except (InvalidAuthenticationResponse, ValueError) as e:
+            # Expected client/ceremony rejection (e.g. expired/mismatched challenge, unknown credential)
+            logger.warning("[WebAuthn] Authentication rejected for user=%s : %s", user.email, str(e))
+            # Token NOT consumed — student can retry
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            # Log exact py_webauthn rejection so it appears in Railway / Sentry
             logger.error("[WebAuthn] Authentication FAILED for user=%s : %s", user.email, str(e), exc_info=True)
             # Token NOT consumed — student can retry
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)

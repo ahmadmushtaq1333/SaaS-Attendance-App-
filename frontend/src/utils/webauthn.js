@@ -28,7 +28,7 @@ export const WebAuthnClient = {
     return typeof window !== "undefined" && window.PublicKeyCredential !== undefined;
   },
 
-  async register(challengeOptions) {
+  async register(challengeOptions, signal = undefined) {
     // Decode challenge and user.id from base64url to ArrayBuffer
     const publicKey = {
       ...challengeOptions,
@@ -46,7 +46,8 @@ export const WebAuthnClient = {
       }));
     }
 
-    const credential = await navigator.credentials.create({ publicKey });
+    const createOptions = signal ? { publicKey, signal } : { publicKey };
+    const credential = await navigator.credentials.create(createOptions);
 
     // Encode response ArrayBuffers to base64url
     return {
@@ -60,7 +61,7 @@ export const WebAuthnClient = {
     };
   },
 
-  async authenticate(challengeOptions) {
+  async authenticate(challengeOptions, signal = undefined) {
     // Decode challenge from base64url to ArrayBuffer
     const publicKey = {
       ...challengeOptions,
@@ -74,7 +75,8 @@ export const WebAuthnClient = {
       }));
     }
 
-    const credential = await navigator.credentials.get({ publicKey });
+    const getOptions = signal ? { publicKey, signal } : { publicKey };
+    const credential = await navigator.credentials.get(getOptions);
 
     // Encode response ArrayBuffers to base64url
     return {

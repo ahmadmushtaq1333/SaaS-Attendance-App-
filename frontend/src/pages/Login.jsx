@@ -15,6 +15,20 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
   const [loading, setLoading] = useState(false);
   const [preAuthToken, setPreAuthToken] = useState("");
   const autoTriggeredRef = useRef(false);
+  const autoTimerRef = useRef(null);
+  const ceremonyInFlightRef = useRef(false);
+  const webauthnAbortRef = useRef(null);
+
+  const cancelPendingWebAuthn = () => {
+    if (autoTimerRef.current) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    if (webauthnAbortRef.current) {
+      webauthnAbortRef.current.abort();
+      webauthnAbortRef.current = null;
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -79,28 +93,44 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
   };
 
   const handleWebAuthnRegister = async () => {
+    // Cancel any pending auto-trigger timer and prevent concurrent overlapping challenges
+    if (autoTimerRef.current) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    if (ceremonyInFlightRef.current) return;
+    ceremonyInFlightRef.current = true;
+
+    const abortCtrl = new AbortController();
+    webauthnAbortRef.current = abortCtrl;
     setError("");
     setLoading(true);
     try {
       // 1. Get challenge
       const challengeRes = await API.get("auth/webauthn/register/challenge/", {
         headers: { Authorization: `Bearer ${preAuthToken}` },
+        signal: abortCtrl.signal,
       });
 
       // 2. Client Face ID / Touch ID interaction
-      const credential = await WebAuthnClient.register(challengeRes.data);
+      const credential = await WebAuthnClient.register(challengeRes.data, abortCtrl.signal);
 
       // 3. Verify on server & receive final tokens
       const verifyRes = await API.post("auth/webauthn/register/verify/", credential, {
         headers: { Authorization: `Bearer ${preAuthToken}` },
+        signal: abortCtrl.signal,
       });
 
       setAuthTokens({ access: verifyRes.data.access, refresh: verifyRes.data.refresh });
       const userRes = await API.get("/auth/me/");
       onLoginSuccess(userRes.data);
     } catch (err) {
+      if (err.name === "AbortError" || err.name === "CanceledError") {
+        return;
+      }
       console.error("WebAuthn registration error:", err);
-      if (err.response?.status === 401 || err.response?.data?.error?.includes("expired")) {
+      const apiErr = err.response?.data?.error || "";
+      if (err.response?.status === 401 || apiErr.includes("expired")) {
         setViewState("login");
         setPreAuthToken("");
         setError("Verification session timed out. Please enter your password to continue.");
@@ -108,50 +138,78 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
         setError("Biometric prompt dismissed or timed out. Tap 'Set up Passkey' to try again using Fingerprint, PIN, or Pattern.");
       } else if (err.name === "InvalidStateError") {
         setError("A passkey for this device is already saved in your Google Password Manager. If re-registering, please remove the old Quorum entry in phone Settings > Passwords/Google, or tap 'Set up Passkey' to retry.");
+      } else if (apiErr.toLowerCase().includes("challenge")) {
+        setError("Passkey challenge refreshed. Please tap 'Set up Passkey' to try again.");
       } else {
-        setError(err.response?.data?.error || err.message || "Registration failed. Tap 'Set up Passkey' to try again.");
+        setError(apiErr || err.message || "Registration failed. Tap 'Set up Passkey' to try again.");
       }
     } finally {
+      if (webauthnAbortRef.current === abortCtrl) {
+        webauthnAbortRef.current = null;
+      }
+      ceremonyInFlightRef.current = false;
       setLoading(false);
     }
   };
 
   const handleWebAuthnVerify = async () => {
+    // Cancel any pending auto-trigger timer and prevent concurrent overlapping challenges
+    if (autoTimerRef.current) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    if (ceremonyInFlightRef.current) return;
+    ceremonyInFlightRef.current = true;
+
+    const abortCtrl = new AbortController();
+    webauthnAbortRef.current = abortCtrl;
     setError("");
     setLoading(true);
     try {
       // 1. Get challenge
       const challengeRes = await API.get("auth/webauthn/auth/challenge/", {
         headers: { Authorization: `Bearer ${preAuthToken}` },
+        signal: abortCtrl.signal,
       });
 
       // 2. Client Face ID / Touch ID interaction
-      const credential = await WebAuthnClient.authenticate(challengeRes.data);
+      const credential = await WebAuthnClient.authenticate(challengeRes.data, abortCtrl.signal);
 
       // 3. Verify on server & receive final tokens
       const verifyRes = await API.post("auth/webauthn/auth/verify/", credential, {
         headers: { Authorization: `Bearer ${preAuthToken}` },
+        signal: abortCtrl.signal,
       });
 
       setAuthTokens({ access: verifyRes.data.access, refresh: verifyRes.data.refresh });
       const userRes = await API.get("/auth/me/");
       onLoginSuccess(userRes.data);
     } catch (err) {
+      if (err.name === "AbortError" || err.name === "CanceledError") {
+        return;
+      }
       console.error("WebAuthn verification error:", err);
-      if (err.response?.status === 401 || err.response?.data?.error?.includes("expired")) {
+      const apiErr = err.response?.data?.error || "";
+      if (err.response?.status === 401 || apiErr.includes("expired")) {
         setViewState("login");
         setPreAuthToken("");
         setError("Verification session timed out. Please enter your password to continue.");
-      } else if (err.response?.data?.error === "WebAuthn credential not found for this user.") {
+      } else if (apiErr === "WebAuthn credential not found for this user.") {
         // is_registered changed mid-flow — redirect to register
         setViewState("webauthn_register");
         setError("No passkey found for this account. Please set up a passkey on this device.");
       } else if (err.name === "NotAllowedError") {
         setError("Biometric prompt dismissed. Tap 'Verify Passkey' to try again using Fingerprint, PIN, or Pattern.");
+      } else if (apiErr.toLowerCase().includes("challenge")) {
+        setError("Verification prompt refreshed. Please tap 'Verify Passkey' to try again.");
       } else {
-        setError(err.response?.data?.error || err.message || "Authentication failed. Tap 'Verify Passkey' to try again.");
+        setError(apiErr || err.message || "Authentication failed. Tap 'Verify Passkey' to try again.");
       }
     } finally {
+      if (webauthnAbortRef.current === abortCtrl) {
+        webauthnAbortRef.current = null;
+      }
+      ceremonyInFlightRef.current = false;
       setLoading(false);
     }
   };
@@ -159,15 +217,16 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
   // Auto-trigger the biometric ceremony upon entering WebAuthn state with a delay (~750ms)
   // so Android has time to wake up the screen, stabilize focus, and initialize the FIDO service.
   useEffect(() => {
-    let timer = null;
     if (viewState === "webauthn_verify" && preAuthToken && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
-      timer = setTimeout(() => {
+      autoTimerRef.current = setTimeout(() => {
+        autoTimerRef.current = null;
         handleWebAuthnVerify();
       }, 750);
     } else if (viewState === "webauthn_register" && preAuthToken && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
-      timer = setTimeout(() => {
+      autoTimerRef.current = setTimeout(() => {
+        autoTimerRef.current = null;
         handleWebAuthnRegister();
       }, 750);
     } else if (viewState === "login") {
@@ -175,10 +234,19 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
     }
 
     return () => {
-      if (timer) clearTimeout(timer);
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewState, preAuthToken]);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingWebAuthn();
+    };
+  }, []);
 
 
   const handleVerificationSuccess = async () => {
@@ -290,12 +358,12 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
             </button>
             <button
               onClick={() => {
+                cancelPendingWebAuthn();
                 setViewState("login");
                 setPreAuthToken("");
                 setError("");
               }}
               className="btn-secondary"
-              disabled={loading}
               style={{ width: "100%", justifyContent: "center", padding: "12px 20px" }}
             >
               Cancel

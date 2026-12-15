@@ -1033,3 +1033,142 @@ class TestBadPathsAndEdgeCases(TestCase):
         )
         self.assertEqual(retry_resp.status_code, 200)
         self.assertIn("access", retry_resp.data)
+
+
+class TestOverlappingChallengeRaceCondition(TestCase):
+    """
+    Regression tests for Sentry issue #11ff33ee:
+    InvalidAuthenticationResponse: Client data challenge was not expected challenge.
+    Reproduces overlapping GET /challenge/ calls (e.g. Android manual tap before 750ms
+    auto-trigger, flaky network retry, or two browser tabs).
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = make_user("race_student@test.com")
+        self.cred_bytes = b"race_cred_id"
+        self.cred = make_cred(self.user, self.cred_bytes, sign_count=0)
+        cache.clear()
+
+    @staticmethod
+    def _client_data_json_for(challenge_bytes: bytes) -> str:
+        import json
+        payload = json.dumps({
+            "type": "webauthn.get",
+            "challenge": b64url(challenge_bytes),
+            "origin": "https://quormmm-app.vercel.app",
+            "crossOrigin": False,
+        }).encode("utf-8")
+        return b64url(payload)
+
+    @patch("apps.accounts.services.webauthn_service.verify_authentication_response")
+    @patch("apps.accounts.services.webauthn_service.generate_authentication_options")
+    def test_overlapping_auth_challenge_succeeds_and_consumes_all_pending(self, mock_gen, mock_verify):
+        token, jti = make_pre_auth_token(self.user, exp_seconds=300)
+        chal_1 = b"challenge_one_from_manual_tap_123456"
+        chal_2 = b"challenge_two_from_auto_timer_654321"
+
+        # Two overlapping challenge requests before biometric completes
+        mock_gen.side_effect = [MagicMock(challenge=chal_1), MagicMock(challenge=chal_2)]
+        with patch("apps.accounts.views_webauthn.options_to_json", return_value='{"challenge":"x"}'):
+            r1 = self.client.get("/api/auth/webauthn/auth/challenge/", HTTP_AUTHORIZATION=f"Bearer {token}")
+            r2 = self.client.get("/api/auth/webauthn/auth/challenge/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+
+        # Verify passes the exact matching challenge (chal_1) to py_webauthn
+        def assert_matches_chal_1(**kwargs):
+            self.assertEqual(kwargs["expected_challenge"], chal_1)
+            return good_verify_auth(new_sign_count=0)
+
+        mock_verify.side_effect = assert_matches_chal_1
+
+        verify_resp = self.client.post(
+            "/api/auth/webauthn/auth/verify/",
+            {
+                "id": b64url(self.cred_bytes),
+                "type": "public-key",
+                "response": {"clientDataJSON": self._client_data_json_for(chal_1)},
+            },
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        self.assertEqual(verify_resp.status_code, 200)
+        self.assertIn("access", verify_resp.data)
+
+        # Single-use anti-replay: ALL pending challenges (both chal_1 and chal_2) must be cleared
+        self.assertIsNone(cache.get(f"webauthn_auth_challenge_{self.user.id}"))
+        self.assertIsNone(cache.get(f"webauthn_auth_challenges_{self.user.id}"))
+        self.assertIsNone(cache.get(f"webauthn_auth_challenges_{self.user.id}_{jti}"))
+
+    @patch("apps.accounts.services.webauthn_service.verify_registration_response")
+    @patch("apps.accounts.services.webauthn_service.generate_registration_options")
+    def test_overlapping_registration_challenge_succeeds_and_clears_pool(self, mock_gen, mock_verify):
+        token, jti = make_pre_auth_token(self.user, exp_seconds=300)
+        chal_1 = b"reg_challenge_one_1234567890"
+        chal_2 = b"reg_challenge_two_0987654321"
+
+        mock_gen.side_effect = [MagicMock(challenge=chal_1), MagicMock(challenge=chal_2)]
+        with patch("apps.accounts.views_webauthn.options_to_json", return_value='{"challenge":"x"}'):
+            self.assertEqual(
+                self.client.get("/api/auth/webauthn/register/challenge/", HTTP_AUTHORIZATION=f"Bearer {token}").status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.get("/api/auth/webauthn/register/challenge/", HTTP_AUTHORIZATION=f"Bearer {token}").status_code,
+                200,
+            )
+
+        def assert_matches_reg_chal_1(**kwargs):
+            self.assertEqual(kwargs["expected_challenge"], chal_1)
+            return good_verify_reg()
+
+        mock_verify.side_effect = assert_matches_reg_chal_1
+
+        resp = self.client.post(
+            "/api/auth/webauthn/register/verify/",
+            {
+                "id": "new_cred",
+                "type": "public-key",
+                "response": {"clientDataJSON": self._client_data_json_for(chal_1)},
+            },
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(cache.get(f"webauthn_register_challenge_{self.user.id}"))
+        self.assertIsNone(cache.get(f"webauthn_register_challenges_{self.user.id}"))
+        self.assertIsNone(cache.get(f"webauthn_register_challenges_{self.user.id}_{jti}"))
+
+    @patch("apps.accounts.services.webauthn_service.verify_authentication_response")
+    @patch("apps.accounts.services.webauthn_service.generate_authentication_options")
+    def test_forged_unissued_challenge_still_rejected(self, mock_gen, mock_verify):
+        from webauthn.helpers.exceptions import InvalidAuthenticationResponse
+        token, _ = make_pre_auth_token(self.user, exp_seconds=300)
+        issued = b"legit_server_challenge_12345"
+        forged = b"attacker_forged_challenge_99"
+
+        mock_gen.return_value = MagicMock(challenge=issued)
+        with patch("apps.accounts.views_webauthn.options_to_json", return_value='{"challenge":"x"}'):
+            self.client.get("/api/auth/webauthn/auth/challenge/", HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        def check_expected(**kwargs):
+            # Must pass the server's issued challenge, NEVER the attacker's forged challenge
+            self.assertEqual(kwargs["expected_challenge"], issued)
+            raise InvalidAuthenticationResponse("Client data challenge was not expected challenge")
+
+        mock_verify.side_effect = check_expected
+
+        resp = self.client.post(
+            "/api/auth/webauthn/auth/verify/",
+            {
+                "id": b64url(self.cred_bytes),
+                "type": "public-key",
+                "response": {"clientDataJSON": self._client_data_json_for(forged)},
+            },
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("challenge", resp.data.get("error", "").lower())
+

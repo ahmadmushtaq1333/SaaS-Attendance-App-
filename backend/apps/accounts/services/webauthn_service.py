@@ -1,3 +1,6 @@
+import base64
+import hmac
+import json
 import os
 from django.conf import settings
 from django.core.cache import cache
@@ -27,11 +30,108 @@ ORIGIN = os.environ.get("EXPECTED_ORIGIN") or (f"https://{_vercel_domain}" if _v
 
 # NIST SP 800-63B compliant session TTL (5 minutes) for student accessibility and retries
 CHALLENGE_TIMEOUT_SECONDS = 300
+# Keep up to 3 recent active challenges per ceremony/user so an overlapping challenge fetch
+# (e.g. mobile tap + auto-trigger or flaky-network retry) does not invalidate an open biometric prompt.
+MAX_PENDING_CHALLENGES = 3
+
+
+def _b64url_decode(val: str) -> bytes:
+    padded = val + "=" * ((4 - len(val) % 4) % 4)
+    return base64.urlsafe_b64decode(padded)
+
+
+def _extract_client_challenge(response_data) -> bytes | None:
+    """Safely extracts the raw challenge bytes from response_data['response']['clientDataJSON']."""
+    if not isinstance(response_data, dict):
+        return None
+    resp = response_data.get("response")
+    if not isinstance(resp, dict):
+        return None
+    raw_cdj = resp.get("clientDataJSON")
+    if not raw_cdj or not isinstance(raw_cdj, str):
+        return None
+    try:
+        client_data = json.loads(_b64url_decode(raw_cdj).decode("utf-8"))
+        challenge_b64 = client_data.get("challenge")
+        if isinstance(challenge_b64, str) and challenge_b64:
+            return _b64url_decode(challenge_b64)
+    except Exception:
+        return None
+    return None
+
+
+def _challenge_keys(kind: str, user_id: int, jti: str | None = None):
+    primary_key = f"webauthn_{kind}_challenge_{user_id}"
+    pool_key = f"webauthn_{kind}_challenges_{user_id}"
+    jti_pool_key = f"webauthn_{kind}_challenges_{user_id}_{jti}" if jti else None
+    return primary_key, pool_key, jti_pool_key
+
+
+def _store_challenge(kind: str, user_id: int, challenge: bytes, jti: str | None = None):
+    primary_key, pool_key, jti_pool_key = _challenge_keys(kind, user_id, jti)
+    # Keep primary key storing latest bytes directly (backwards-compatible with direct cache readers)
+    cache.set(primary_key, challenge, timeout=CHALLENGE_TIMEOUT_SECONDS)
+
+    for key in (pool_key, jti_pool_key):
+        if not key:
+            continue
+        existing = cache.get(key)
+        pool = list(existing) if isinstance(existing, list) else []
+        pool = [c for c in pool if isinstance(c, (bytes, bytearray)) and not hmac.compare_digest(c, challenge)]
+        pool.append(challenge)
+        if len(pool) > MAX_PENDING_CHALLENGES:
+            pool = pool[-MAX_PENDING_CHALLENGES:]
+        cache.set(key, pool, timeout=CHALLENGE_TIMEOUT_SECONDS)
+
+
+def _resolve_expected_challenge(kind: str, user_id: int, response_data, jti: str | None = None) -> bytes | None:
+    """
+    Returns the matching active server-issued challenge for this user/ceremony.
+    If clientDataJSON contains a challenge that matches any unexpired server-issued
+    challenge in the bounded pool, returns that exact challenge; otherwise returns
+    the latest stored challenge so py_webauthn performs full rejection checks.
+    """
+    primary_key, pool_key, jti_pool_key = _challenge_keys(kind, user_id, jti)
+
+    candidates = []
+    # Prefer jti-scoped challenges first, then user-scoped pool, then primary key
+    for key in (jti_pool_key, pool_key):
+        if not key:
+            continue
+        val = cache.get(key)
+        if isinstance(val, list):
+            for item in reversed(val):
+                if isinstance(item, (bytes, bytearray)):
+                    candidates.append(bytes(item))
+
+    primary = cache.get(primary_key)
+    if isinstance(primary, (bytes, bytearray)):
+        candidates.append(bytes(primary))
+
+    if not candidates:
+        return None
+
+    client_challenge = _extract_client_challenge(response_data)
+    if client_challenge:
+        for cand in candidates:
+            if hmac.compare_digest(cand, client_challenge):
+                return cand
+
+    # Fallback to latest challenge (preserves exact py_webauthn mismatch error for unissued/forged challenges)
+    return bytes(primary) if isinstance(primary, (bytes, bytearray)) else candidates[0]
+
+
+def _clear_challenges(kind: str, user_id: int, jti: str | None = None):
+    primary_key, pool_key, jti_pool_key = _challenge_keys(kind, user_id, jti)
+    cache.delete(primary_key)
+    cache.delete(pool_key)
+    if jti_pool_key:
+        cache.delete(jti_pool_key)
 
 
 class WebAuthnService:
     @staticmethod
-    def generate_registration_challenge(user):
+    def generate_registration_challenge(user, jti=None):
         options = generate_registration_options(
             rp_id=RP_ID,
             rp_name=RP_NAME,
@@ -43,12 +143,12 @@ class WebAuthnService:
             timeout=120000,
         )
         # Store challenge in cache for 5 minutes (300 seconds)
-        cache.set(f"webauthn_register_challenge_{user.id}", options.challenge, timeout=CHALLENGE_TIMEOUT_SECONDS)
+        _store_challenge("register", user.id, options.challenge, jti=jti)
         return options
 
     @staticmethod
-    def verify_registration(user, response_data):
-        expected_challenge = cache.get(f"webauthn_register_challenge_{user.id}")
+    def verify_registration(user, response_data, jti=None):
+        expected_challenge = _resolve_expected_challenge("register", user.id, response_data, jti=jti)
         if not expected_challenge:
             raise ValueError("Registration challenge expired or not found.")
 
@@ -60,15 +160,13 @@ class WebAuthnService:
             require_user_verification=False
         )
 
-        # Delete only after successful verification (single-use)
-        # Deleting before verification means a dismissed/failed biometric prompt
-        # permanently destroys the challenge, making retries impossible.
-        cache.delete(f"webauthn_register_challenge_{user.id}")
+        # Delete all pending challenges only after successful verification (strict single-use)
+        _clear_challenges("register", user.id, jti=jti)
 
         return verification
 
     @staticmethod
-    def generate_authentication_challenge(user):
+    def generate_authentication_challenge(user, jti=None):
         # Fetch user's credentials ordered with most recently used first
         credentials = WebAuthnCredential.objects.filter(user=user).order_by("-last_used", "-created_at")
         allow_credentials = [
@@ -82,14 +180,14 @@ class WebAuthnService:
             user_verification=UserVerificationRequirement.PREFERRED,
             timeout=120000,
         )
-        
+
         # Store challenge in cache for 5 minutes (300 seconds)
-        cache.set(f"webauthn_auth_challenge_{user.id}", options.challenge, timeout=CHALLENGE_TIMEOUT_SECONDS)
+        _store_challenge("auth", user.id, options.challenge, jti=jti)
         return options
 
     @staticmethod
-    def verify_authentication(user, response_data):
-        expected_challenge = cache.get(f"webauthn_auth_challenge_{user.id}")
+    def verify_authentication(user, response_data, jti=None):
+        expected_challenge = _resolve_expected_challenge("auth", user.id, response_data, jti=jti)
         if not expected_challenge:
             raise ValueError("Authentication challenge expired or not found.")
 
@@ -99,11 +197,8 @@ class WebAuthnService:
 
         with transaction.atomic():
             # Lock the row for update to prevent replay attacks via race condition
-            import base64
-            # Add padding to base64url if needed
-            padded_id = credential_id + "=" * ((4 - len(credential_id) % 4) % 4)
-            cred_id_hex = base64.urlsafe_b64decode(padded_id).hex()
-            
+            cred_id_hex = _b64url_decode(credential_id).hex()
+
             cred = WebAuthnCredential.objects.select_for_update().filter(
                 user=user, credential_id=cred_id_hex
             ).first()
@@ -130,8 +225,8 @@ class WebAuthnService:
                 if verification.new_sign_count <= cred.sign_count:
                     raise ValueError("Sign count is less than or equal to stored sign count. Potential replay attack.")
 
-            # Delete only after successful verification (single-use challenge)
-            cache.delete(f"webauthn_auth_challenge_{user.id}")
+            # Delete all pending challenges only after successful verification (strict single-use)
+            _clear_challenges("auth", user.id, jti=jti)
 
             # Update sign count and last used timestamp
             if verification.new_sign_count > 0:
