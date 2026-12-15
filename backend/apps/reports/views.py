@@ -1,6 +1,7 @@
 from datetime import datetime, time, timedelta
 
 from django.contrib.auth import get_user_model
+from django.db.models import Count
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -12,12 +13,14 @@ from apps.accounts.registration_number import derive_registration_number
 from apps.accounts.services.audit_service import AuditLogService
 from apps.attendance.models import AttendanceRecord, AttendanceSession
 from apps.courses.models import Course, CourseInstructor, Enrollment
+from shared.admin_scoping import scope_for_admin
 from shared.attendance_utils import calculate_attendance_percentage, calculate_attendance_safety
 from .email_templates import ATTENDANCE_THRESHOLD, TIER_CONFIG, get_tier_for_percentage
 from .models import NotificationLog, TeacherNotificationPreference
 from .services import (
     COOLDOWN_HOURS,
     compute_course_student_metrics,
+    compute_multi_course_metrics,
     get_recent_notified_student_ids,
     notify_student_attendance,
     send_teacher_digest_email,
@@ -55,14 +58,20 @@ def _instructor_display_name(user):
 
 
 def _get_authorized_course(user, pk):
+    try:
+        course_id = int(pk)
+    except (TypeError, ValueError):
+        return None
+
+    base_qs = Course.objects.select_related(
+        "institution", "department", "section", "section__semester"
+    )
     if user.is_staff or user.role == "admin":
-        return Course.objects.select_related(
-            "institution", "department", "section", "section__semester"
-        ).filter(id=pk).first()
+        return scope_for_admin(user, base_qs).filter(id=course_id).first()
     if user.role == "teacher":
-        return Course.objects.select_related(
-            "institution", "department", "section", "section__semester"
-        ).filter(id=pk, course_instructors__instructor=user).first()
+        if not CourseInstructor.objects.filter(course_id=course_id, instructor=user).exists():
+            return None
+        return base_qs.filter(id=course_id).first()
     return None
 
 
@@ -94,6 +103,13 @@ class CourseReportView(APIView):
             course, date_from=date_from, date_to=date_to
         )
 
+        # Preserve true chronological course session numbering even when date_from filters earlier classes
+        prior_sessions_offset = (
+            AttendanceSession.objects.filter(course=course, start_time__lt=date_from).count()
+            if date_from is not None
+            else 0
+        )
+
         enrolled_total = len(enrollments)
         session_list = []
         for i, s in enumerate(sessions):
@@ -101,7 +117,7 @@ class CourseReportView(APIView):
             rate = calculate_attendance_percentage(p_count, enrolled_total) if enrolled_total > 0 else 0.0
             session_list.append({
                 "id": s.id,
-                "session_number": i + 1,
+                "session_number": prior_sessions_offset + i + 1,
                 "start_time": s.start_time,
                 "topic": s.topic,
                 "is_replicated": s.is_replicated,
@@ -112,13 +128,14 @@ class CourseReportView(APIView):
         # Latest notification timestamp per student in this course
         student_ids = [enr.student_id for enr in enrollments]
         last_notified_map = {}
-        for sid, sent_at in (
-            NotificationLog.objects.filter(course=course, student_id__in=student_ids, status__in=("sent", "queued"))
-            .order_by("student_id", "-sent_at")
-            .values_list("student_id", "sent_at")
-        ):
-            if sid not in last_notified_map:
-                last_notified_map[sid] = sent_at.isoformat()
+        if student_ids:
+            for sid, sent_at in (
+                NotificationLog.objects.filter(course=course, student_id__in=student_ids, status__in=("sent", "queued"))
+                .order_by("student_id", "-sent_at")
+                .values_list("student_id", "sent_at")
+            ):
+                if sid not in last_notified_map:
+                    last_notified_map[sid] = sent_at.isoformat()
 
         students_report = []
         defaulters_list = []
@@ -190,16 +207,30 @@ class TeacherOverviewView(APIView):
         now = timezone.now()
         week_ago = now - timedelta(days=7)
 
-        courses = list(
-            Course.objects.filter(course_instructors__instructor=user)
-            .select_related("institution", "department", "section", "section__semester")
-            .distinct()
+        assigned_course_ids = list(
+            CourseInstructor.objects.filter(instructor=user).values_list("course_id", flat=True)
         )
+        if not assigned_course_ids:
+            return Response({
+                "courses_count": 0,
+                "sessions_this_week": 0,
+                "total_sessions": 0,
+                "at_risk_count": 0,
+                "active_session": None,
+                "top_at_risk": [],
+                "course_summaries": [],
+            })
+
+        courses = list(
+            Course.objects.filter(id__in=assigned_course_ids)
+            .select_related("institution", "department", "section", "section__semester")
+        )
+        course_ids = [c.id for c in courses]
 
         # Active live session (if any)
         active_sess = (
             AttendanceSession.objects.filter(
-                course__course_instructors__instructor=user,
+                course_id__in=course_ids,
                 is_replicated=False,
                 expiry_time__gt=now,
             )
@@ -219,19 +250,19 @@ class TeacherOverviewView(APIView):
                 "expiry_time": active_sess.expiry_time.isoformat(),
             }
 
-        sessions_this_week = AttendanceSession.objects.filter(
-            course__course_instructors__instructor=user,
-            start_time__gte=week_ago,
-        ).distinct().count()
+        # Batched O(1)-query metrics across all assigned courses (eliminates 3*N N+1 loop)
+        metrics_by_course = compute_multi_course_metrics(course_ids)
 
+        sessions_this_week = 0
         total_sessions = 0
         at_risk_student_ids = set()
         at_risk_rows = []
         course_summaries = []
 
         for course in courses:
-            sessions, enrollments, attendance_set, session_present_counts, c_total = compute_course_student_metrics(course)
+            sessions, enrollments, attendance_set, session_present_counts, c_total = metrics_by_course[course.id]
             total_sessions += c_total
+            sessions_this_week += sum(1 for s in sessions if s.start_time >= week_ago)
             enrolled_count = len(enrollments)
 
             # Last 7 session attendance rates for genuine sparkline telemetry
@@ -737,18 +768,37 @@ class StudentAttendanceReportView(APIView):
             return err
 
         student = request.user
-        enrollments = Enrollment.objects.filter(student=student).select_related("course", "course__institution")
+        enrollments = list(
+            Enrollment.objects.filter(student=student).select_related("course", "course__institution")
+        )
+        if not enrollments:
+            return Response({"courses": []})
+
+        course_ids = [e.course_id for e in enrollments]
+        enrollment_ids = [e.id for e in enrollments]
+
+        # Batched O(1) aggregate queries instead of 2 queries per enrolled course
+        course_session_counts = dict(
+            AttendanceSession.objects.filter(course_id__in=course_ids)
+            .values("course_id")
+            .annotate(cnt=Count("id"))
+            .values_list("course_id", "cnt")
+        )
+        enrollment_attended_counts = dict(
+            AttendanceRecord.objects.filter(
+                enrollment_id__in=enrollment_ids,
+                session__deleted_at__isnull=True,
+            )
+            .values("enrollment_id")
+            .annotate(cnt=Count("id"))
+            .values_list("enrollment_id", "cnt")
+        )
 
         summary = []
         for enrollment in enrollments:
             course = enrollment.course
-            sessions = AttendanceSession.objects.filter(course=course).order_by("start_time")
-            total_sessions = sessions.count()
-
-            attended_count = AttendanceRecord.objects.filter(
-                enrollment=enrollment,
-                session__deleted_at__isnull=True,
-            ).count()
+            total_sessions = course_session_counts.get(course.id, 0)
+            attended_count = enrollment_attended_counts.get(enrollment.id, 0)
 
             safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
 
@@ -795,7 +845,11 @@ class StudentCourseDetailView(APIView):
             )
 
         course = enrollment.course
-        sessions = AttendanceSession.objects.filter(course=course).order_by("start_time")
+        sessions = list(
+            AttendanceSession.objects.filter(course=course)
+            .order_by("start_time", "id")
+            .only("id", "start_time")
+        )
 
         attended_session_ids = set(
             AttendanceRecord.objects.filter(
@@ -814,7 +868,7 @@ class StudentCourseDetailView(APIView):
                 "present": s.id in attended_session_ids,
             })
 
-        total_sessions = sessions.count()
+        total_sessions = len(sessions)
         attended_count = len(attended_session_ids)
         safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
 

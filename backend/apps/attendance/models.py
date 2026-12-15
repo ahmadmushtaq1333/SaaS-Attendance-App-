@@ -28,6 +28,12 @@ class AttendanceSession(models.Model):
     objects = ActiveSessionManager()
     all_objects = models.Manager()
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["course", "deleted_at", "start_time"], name="att_sess_course_del_start_idx"),
+            models.Index(fields=["deleted_at", "is_replicated", "expiry_time"], name="att_sess_live_lookup_idx"),
+        ]
+
     def __str__(self):
         return f"Session for {self.course.name} ({self.id})"
 
@@ -35,6 +41,11 @@ class QRToken(models.Model):
     session = models.ForeignKey(AttendanceSession, on_delete=models.CASCADE, related_name="qr_tokens")
     token_uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     expiry_time = models.DateTimeField(db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["session", "expiry_time"], name="att_qrtoken_sess_exp_idx"),
+        ]
 
     def __str__(self):
         return f"Token {self.token_uuid} for Session {self.session.id}"
@@ -60,11 +71,13 @@ class AttendanceRecord(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        if self.enrollment.course != self.session.course:
+        if self.enrollment.course_id != self.session.course_id:
             raise ValidationError("Student enrollment course must match the session course.")
 
     def save(self, *args, **kwargs):
-        self.full_clean()
+        # Validate course-matching invariant in Python without full_clean()'s 3 redundant DB lookups
+        # (FK existence and unique_together are enforced natively by database constraints).
+        self.clean()
         super().save(*args, **kwargs)
 
     def __str__(self):

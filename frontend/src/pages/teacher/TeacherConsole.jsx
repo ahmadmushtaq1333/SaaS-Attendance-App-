@@ -11,6 +11,8 @@ import Reports from "../Reports";
 import ActivityTab from "./ActivityTab";
 import StudentDrawer from "../../components/teacher/StudentDrawer";
 import CommandPalette from "../../components/teacher/CommandPalette";
+import { reconcileSelectedCourseId } from "../../utils/teacherRouteUtils";
+import { teacherCache } from "../../utils/teacherCache";
 
 export default function TeacherConsole({
   user,
@@ -62,6 +64,7 @@ export default function TeacherConsole({
   const [alertsLoading, setAlertsLoading] = useState(false);
   const [alertsError, setAlertsError] = useState("");
   const defaultersCacheRef = useRef({});
+  const alertRequestSeqRef = useRef(0);
 
   // Student 360 Drawer state
   const [studentDrawer, setStudentDrawer] = useState({ open: false, courseId: null, studentId: null });
@@ -82,17 +85,30 @@ export default function TeacherConsole({
     }
   }, [tab]);
 
-  // Default selectedAlertCourseId once courses load
+  // Reconcile selectedAlertCourseId against the authenticated teacher's actual courses
   useEffect(() => {
-    if (courseId) {
-      setSelectedAlertCourseId(String(courseId));
-    } else if (!selectedAlertCourseId && courses.length > 0) {
-      setSelectedAlertCourseId(String(courses[0].id));
+    if (coursesLoading) return;
+    const candidate = tab === "alerts" && courseId ? String(courseId) : selectedAlertCourseId;
+    const validId = reconcileSelectedCourseId(candidate, courses);
+    if (validId !== selectedAlertCourseId) {
+      setSelectedAlertCourseId(validId);
     }
-  }, [courses, courseId, selectedAlertCourseId]);
+    if (tab === "alerts" && courseId && String(courseId) !== validId) {
+      navigate(
+        { tab: "alerts", courseId: validId ? Number(validId) : null },
+        { replace: true }
+      );
+    }
+  }, [courses, coursesLoading, courseId, tab, selectedAlertCourseId, navigate]);
 
   const fetchDefaultersForCourse = useCallback(async (cId, { forceLoading = false } = {}) => {
-    if (!cId) return;
+    if (!cId) {
+      setCourseDefaulters([]);
+      setAlertsError("");
+      setAlertsLoading(false);
+      return;
+    }
+    const seq = ++alertRequestSeqRef.current;
     const cached = defaultersCacheRef.current[String(cId)];
     if (cached && !forceLoading) {
       setCourseDefaulters(cached);
@@ -103,24 +119,35 @@ export default function TeacherConsole({
     setAlertsError("");
     try {
       const res = await API.get(`/reports/course/${cId}/`);
+      if (seq !== alertRequestSeqRef.current) return;
       const list = res.data?.defaulters_list || [];
       defaultersCacheRef.current[String(cId)] = list;
+      setAlertsError("");
       setCourseDefaulters(list);
     } catch (err) {
-      if (!cached) {
+      if (seq !== alertRequestSeqRef.current) return;
+      if (!cached || forceLoading) {
         setAlertsError(err.response?.data?.error || "Failed to fetch at-risk students.");
         setCourseDefaulters([]);
       }
     } finally {
-      setAlertsLoading(false);
+      if (seq === alertRequestSeqRef.current) {
+        setAlertsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (tab === "alerts" && selectedAlertCourseId) {
-      fetchDefaultersForCourse(selectedAlertCourseId);
+    if (tab !== "alerts" || coursesLoading) return;
+    if (!selectedAlertCourseId) {
+      setCourseDefaulters([]);
+      setAlertsError("");
+      setAlertsLoading(false);
+      return;
     }
-  }, [tab, selectedAlertCourseId, fetchDefaultersForCourse]);
+    if (!courses.some((c) => String(c.id) === String(selectedAlertCourseId))) return;
+    fetchDefaultersForCourse(selectedAlertCourseId);
+  }, [tab, coursesLoading, courses, selectedAlertCourseId, fetchDefaultersForCourse]);
 
   // Global Teacher Keyboard Shortcuts (F10)
   useEffect(() => {
@@ -216,7 +243,11 @@ export default function TeacherConsole({
             onToggleStudent={toggleStudentAttendance}
             onOpenStudent={openStudent}
             onGoCourses={() => navigate({ tab: "courses" })}
-            onReplicated={() => fetchOverview({ silent: true })}
+            onReplicated={() => {
+              teacherCache.history.clear();
+              teacherCache.reports.clear();
+              fetchOverview({ silent: true });
+            }}
           />
         )}
 
@@ -241,9 +272,9 @@ export default function TeacherConsole({
               navigate({ tab: "alerts", courseId: Number(id) }, { replace: true });
             }}
             courseDefaulters={courseDefaulters}
-            loading={alertsLoading}
+            loading={coursesLoading || alertsLoading}
             error={alertsError}
-            onRetry={() => fetchDefaultersForCourse(selectedAlertCourseId)}
+            onRetry={() => fetchDefaultersForCourse(selectedAlertCourseId, { forceLoading: true })}
             onOpenStudent={openStudent}
           />
         )}
@@ -251,6 +282,7 @@ export default function TeacherConsole({
         {tab === "history" && (
           <HistoryTab
             courses={courses}
+            coursesLoading={coursesLoading}
             initialCourseId={courseId}
             onOpenOverride={(cId, sessId) => handleOpenReportsCourse(cId, "override", sessId)}
             onUpdateTopic={updateSessionTopic}
@@ -261,6 +293,8 @@ export default function TeacherConsole({
         {tab === "reports" && (
           <Reports
             user={user}
+            courses={courses}
+            coursesLoading={coursesLoading}
             courseId={courseId}
             initialReportView={reportView}
             initialSessionId={sessionId}
@@ -279,8 +313,13 @@ export default function TeacherConsole({
         studentId={studentDrawer.studentId}
         onClose={() => setStudentDrawer({ open: false, courseId: null, studentId: null })}
         onAttendanceChanged={() => {
+          defaultersCacheRef.current = {};
+          teacherCache.reports.clear();
+          teacherCache.history.clear();
           if (activeSession?.id) fetchRoster(activeSession.id, { silent: true });
-          if (tab === "alerts" && selectedAlertCourseId) fetchDefaultersForCourse(selectedAlertCourseId);
+          if (tab === "alerts" && selectedAlertCourseId) {
+            fetchDefaultersForCourse(selectedAlertCourseId, { forceLoading: true });
+          }
           fetchOverview({ silent: true });
         }}
       />

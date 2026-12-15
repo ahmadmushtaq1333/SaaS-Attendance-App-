@@ -3,7 +3,7 @@ from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from apps.courses.models import Course, CourseLink
+from apps.courses.models import Course, CourseInstructor, CourseLink, Enrollment
 from apps.attendance.models import AttendanceSession
 
 
@@ -12,32 +12,49 @@ class UserCoursesView(APIView):
 
     def get(self, request):
         user = request.user
-        if user.role == "teacher":
-            courses = Course.objects.filter(course_instructors__instructor=user)
+        is_teacher = user.role == "teacher"
+        if is_teacher:
+            assigned_ids = list(
+                CourseInstructor.objects.filter(instructor=user).values_list("course_id", flat=True)
+            )
+            courses_qs = Course.objects.filter(id__in=assigned_ids)
         elif user.role == "student":
-            courses = Course.objects.filter(enrollments__student=user)
+            enrolled_ids = list(
+                Enrollment.objects.filter(student=user).values_list("course_id", flat=True)
+            )
+            courses_qs = Course.objects.filter(id__in=enrolled_ids)
         elif user.is_staff or user.role == "admin":
             if getattr(user, "is_superuser", False):
-                courses = Course.objects.all()
+                courses_qs = Course.objects.all()
             elif getattr(user, "institution", None):
-                courses = Course.objects.filter(institution=user.institution)
+                courses_qs = Course.objects.filter(institution=user.institution)
             else:
-                courses = Course.objects.none()
+                courses_qs = Course.objects.none()
         else:
-            courses = Course.objects.none()
+            courses_qs = Course.objects.none()
 
         courses = list(
-            courses.select_related(
+            courses_qs.select_related(
                 "institution",
                 "department",
                 "section",
                 "section__semester",
-            ).annotate(
-                enrolled_count=Count("enrollments", distinct=True),
-            ).distinct()
+            )
         )
 
+        if not courses:
+            return Response([])
+
         course_ids = [c.id for c in courses]
+        course_id_set = set(course_ids)
+
+        # Enrolled student counts in 1 flat aggregate query (avoids 5-table GROUP BY + DISTINCT)
+        enrolled_count_map = dict(
+            Enrollment.objects.filter(course_id__in=course_ids)
+            .values("course_id")
+            .annotate(cnt=Count("student_id", distinct=True))
+            .values_list("course_id", "cnt")
+        )
 
         # Session counts (excluding soft-deleted via default manager)
         session_count_map = dict(
@@ -57,7 +74,7 @@ class UserCoursesView(APIView):
         ).order_by("-start_time").values_list("id", "course_id"):
             active_session_map.setdefault(c_id, sess_id)
 
-        # Build linked course map
+        # Build linked course map (for teachers, only include linked targets the teacher is authorized to teach)
         all_links = CourseLink.objects.filter(
             Q(source_course_id__in=course_ids) | Q(target_course_id__in=course_ids)
         ).select_related("source_course", "target_course")
@@ -68,6 +85,8 @@ class UserCoursesView(APIView):
             src_id = link.source_course_id
             tgt_id = link.target_course_id
             if src_id == tgt_id:
+                continue
+            if is_teacher and (src_id not in course_id_set or tgt_id not in course_id_set):
                 continue
             if (src_id, tgt_id) not in seen_pairs:
                 seen_pairs.add((src_id, tgt_id))
@@ -91,7 +110,7 @@ class UserCoursesView(APIView):
                 "department": c.department.name if c.department else None,
                 "section_name": section_name,
                 "semester_name": semester_name,
-                "enrolled_count": c.enrolled_count,
+                "enrolled_count": enrolled_count_map.get(c.id, 0),
                 "total_sessions": session_count_map.get(c.id, 0),
                 "active_session_id": active_session_map.get(c.id),
                 "linked_courses": linked_map.get(c.id, []),

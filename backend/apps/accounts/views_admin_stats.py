@@ -106,9 +106,32 @@ class AdminStatsView(APIView):
             department_field="course__department",
         )
 
-        active_sessions_qs = sessions_qs.filter(is_replicated=False, expiry_time__gt=now).annotate(
-            present_count=Count("records", distinct=True),
-            enrolled_count=Count("course__enrollments", distinct=True),
+        active_sessions_qs = sessions_qs.filter(is_replicated=False, expiry_time__gt=now)
+        active_sessions_count = active_sessions_qs.count()
+        live_session_objs = list(
+            active_sessions_qs.order_by("-start_time")[:6]
+        )
+        live_session_ids = [s.id for s in live_session_objs]
+        live_course_ids = list({s.course_id for s in live_session_objs})
+        live_present_map = (
+            dict(
+                AttendanceRecord.objects.filter(session_id__in=live_session_ids)
+                .values("session_id")
+                .annotate(cnt=Count("id"))
+                .values_list("session_id", "cnt")
+            )
+            if live_session_ids
+            else {}
+        )
+        live_enrolled_map = (
+            dict(
+                Enrollment.objects.filter(course_id__in=live_course_ids)
+                .values("course_id")
+                .annotate(cnt=Count("student_id", distinct=True))
+                .values_list("course_id", "cnt")
+            )
+            if live_course_ids
+            else {}
         )
         live_sessions = [
             {
@@ -118,10 +141,10 @@ class AdminStatsView(APIView):
                 "department_name": s.course.department.name if s.course.department else None,
                 "start_time": s.start_time,
                 "expiry_time": s.expiry_time,
-                "present_count": s.present_count,
-                "enrolled_count": s.enrolled_count,
+                "present_count": live_present_map.get(s.id, 0),
+                "enrolled_count": live_enrolled_map.get(s.course_id, 0),
             }
-            for s in active_sessions_qs.order_by("-start_time")[:6]
+            for s in live_session_objs
         ]
 
         # ── Real 7-day attendance & session activity ───────────────────────────
@@ -168,44 +191,113 @@ class AdminStatsView(APIView):
 
         overall_rate_7d = round((total_scans_7d / total_expected_7d) * 100, 1) if total_expected_7d > 0 else 0.0
 
-        # ── Department health breakdown ────────────────────────────────────────
-        depts_qs = scope_for_admin(
-            user,
-            Department.objects.select_related("institution"),
-            institution_field="institution",
-            department_field="id",
+        # ── Department health breakdown (batched O(1) queries instead of 6*N) ──
+        depts = list(
+            scope_for_admin(
+                user,
+                Department.objects.select_related("institution"),
+                institution_field="institution",
+                department_field="id",
+            )[:6]
         )
+        dept_ids = [d.id for d in depts]
         department_health = []
-        for dept in depts_qs[:6]:
-            dept_courses = Course.objects.filter(department=dept)
-            dept_students = User.objects.filter(
-                Q(role="student"),
-                Q(section__semester__department=dept)
-                | Q(department=dept)
-                | Q(enrollments__course__in=dept_courses),
-            ).distinct().count()
-            dept_sess_count = AttendanceSession.objects.filter(course__in=dept_courses).count()
-            dept_enroll_count = Enrollment.objects.filter(course__in=dept_courses).count()
-            dept_records_count = AttendanceRecord.objects.filter(session__course__in=dept_courses).count()
-            # Average attendance across sessions in this dept
-            dept_sessions_with_enroll = AttendanceSession.objects.filter(
-                course__in=dept_courses
-            ).annotate(
-                pres=Count("records", distinct=True),
-                enr=Count("course__enrollments", distinct=True),
+        if dept_ids:
+            dept_course_counts = dict(
+                Course.objects.filter(department_id__in=dept_ids)
+                .values("department_id")
+                .annotate(cnt=Count("id"))
+                .values_list("department_id", "cnt")
             )
-            sum_pres = sum(s.pres for s in dept_sessions_with_enroll)
-            sum_enr = sum(s.enr for s in dept_sessions_with_enroll)
-            rate = round((sum_pres / sum_enr) * 100, 1) if sum_enr > 0 else (100.0 if dept_sess_count == 0 and dept_enroll_count > 0 else 0.0)
-            department_health.append({
-                "id": dept.id,
-                "name": dept.name,
-                "institution_name": dept.institution.name,
-                "student_count": dept_students,
-                "course_count": dept_courses.count(),
-                "attendance_rate": rate,
-                "records_count": dept_records_count,
-            })
+            # Map each course in these departments to its department and enrollment count
+            dept_courses_list = list(
+                Course.objects.filter(department_id__in=dept_ids).values_list("id", "department_id")
+            )
+            course_to_dept = {cid: did for cid, did in dept_courses_list}
+            all_dept_course_ids = list(course_to_dept.keys())
+
+            course_enroll_map = (
+                dict(
+                    Enrollment.objects.filter(course_id__in=all_dept_course_ids)
+                    .values("course_id")
+                    .annotate(cnt=Count("student_id", distinct=True))
+                    .values_list("course_id", "cnt")
+                )
+                if all_dept_course_ids
+                else {}
+            )
+            course_sess_map = (
+                dict(
+                    AttendanceSession.objects.filter(course_id__in=all_dept_course_ids)
+                    .values("course_id")
+                    .annotate(cnt=Count("id"))
+                    .values_list("course_id", "cnt")
+                )
+                if all_dept_course_ids
+                else {}
+            )
+            dept_records_map = (
+                dict(
+                    AttendanceRecord.objects.filter(
+                        session__course_id__in=all_dept_course_ids,
+                        session__deleted_at__isnull=True,
+                    )
+                    .values("session__course__department_id")
+                    .annotate(cnt=Count("id"))
+                    .values_list("session__course__department_id", "cnt")
+                )
+                if all_dept_course_ids
+                else {}
+            )
+
+            # Distinct students per department across section, direct department, or course enrollment (3 flat queries)
+            dept_student_sets = {did: set() for did in dept_ids}
+            for sid, did in User.objects.filter(
+                role="student", department_id__in=dept_ids
+            ).values_list("id", "department_id"):
+                dept_student_sets[did].add(sid)
+            for sid, did in User.objects.filter(
+                role="student", section__semester__department_id__in=dept_ids
+            ).values_list("id", "section__semester__department_id"):
+                dept_student_sets[did].add(sid)
+            if all_dept_course_ids:
+                for sid, cid in Enrollment.objects.filter(
+                    course_id__in=all_dept_course_ids, student__role="student"
+                ).values_list("student_id", "course_id"):
+                    did = course_to_dept.get(cid)
+                    if did is not None:
+                        dept_student_sets[did].add(sid)
+
+            # Roll up session counts, enrollment counts, and expected attendance per department in memory
+            dept_sess_totals = {did: 0 for did in dept_ids}
+            dept_enroll_totals = {did: 0 for did in dept_ids}
+            dept_expected_totals = {did: 0 for did in dept_ids}
+            for cid, did in dept_courses_list:
+                s_cnt = course_sess_map.get(cid, 0)
+                e_cnt = course_enroll_map.get(cid, 0)
+                dept_sess_totals[did] += s_cnt
+                dept_enroll_totals[did] += e_cnt
+                dept_expected_totals[did] += s_cnt * e_cnt
+
+            for dept in depts:
+                sum_pres = dept_records_map.get(dept.id, 0)
+                sum_enr = dept_expected_totals.get(dept.id, 0)
+                dept_sess_count = dept_sess_totals.get(dept.id, 0)
+                dept_enroll_count = dept_enroll_totals.get(dept.id, 0)
+                rate = (
+                    round((sum_pres / sum_enr) * 100, 1)
+                    if sum_enr > 0
+                    else (100.0 if dept_sess_count == 0 and dept_enroll_count > 0 else 0.0)
+                )
+                department_health.append({
+                    "id": dept.id,
+                    "name": dept.name,
+                    "institution_name": dept.institution.name,
+                    "student_count": len(dept_student_sets[dept.id]),
+                    "course_count": dept_course_counts.get(dept.id, 0),
+                    "attendance_rate": rate,
+                    "records_count": sum_pres,
+                })
 
         # ── At-risk students (<75% in at least one course with >=1 session) ───
         at_risk_student_ids = set()
@@ -217,7 +309,10 @@ class AdminStatsView(APIView):
             sessions_qs.values("course_id").annotate(cnt=Count("id")).values_list("course_id", "cnt")
         )
         enrollment_attended = dict(
-            AttendanceRecord.objects.filter(enrollment__course__in=courses_qs)
+            AttendanceRecord.objects.filter(
+                enrollment__course__in=courses_qs,
+                session__deleted_at__isnull=True,
+            )
             .values("enrollment_id")
             .annotate(cnt=Count("id"))
             .values_list("enrollment_id", "cnt")
@@ -249,7 +344,7 @@ class AdminStatsView(APIView):
                 "unverified_users": user_aggs["unverified_users"] or 0,
                 "institutions": inst_qs.count(),
                 "courses": courses_qs.count(),
-                "active_sessions": active_sessions_qs.count(),
+                "active_sessions": active_sessions_count,
             },
             "activity_7d": activity_7d,
             "overall_rate_7d": overall_rate_7d,
@@ -257,7 +352,7 @@ class AdminStatsView(APIView):
             "live_sessions": live_sessions,
             "needs_attention": {
                 "unverified_users": user_aggs["unverified_users"] or 0,
-                "active_sessions": active_sessions_qs.count(),
+                "active_sessions": active_sessions_count,
                 "at_risk_students": len(at_risk_student_ids),
             },
             "recent_activity": recent_activity,
@@ -337,21 +432,39 @@ class NotificationsView(APIView):
                 })
 
         elif user.role == "student":
-            enrollments = Enrollment.objects.filter(student=user).select_related("course")
-            for enr in enrollments:
-                total_s = AttendanceSession.objects.filter(course=enr.course).count()
-                if total_s > 0:
-                    att = AttendanceRecord.objects.filter(enrollment=enr).count()
-                    pct = round((att / total_s) * 100, 1)
-                    if pct < 75.0:
-                        items.append({
-                            "id": f"risk-{enr.course_id}",
-                            "type": "warning",
-                            "title": f"{enr.course.name}: {pct}% attendance",
-                            "subtitle": "Below the 75% minimum threshold",
-                            "target_view": "dashboard",
-                            "timestamp": now.isoformat(),
-                        })
+            enrollments = list(Enrollment.objects.filter(student=user).select_related("course"))
+            if enrollments:
+                course_ids = [e.course_id for e in enrollments]
+                enr_ids = [e.id for e in enrollments]
+                course_session_totals = dict(
+                    AttendanceSession.objects.filter(course_id__in=course_ids)
+                    .values("course_id")
+                    .annotate(cnt=Count("id"))
+                    .values_list("course_id", "cnt")
+                )
+                enr_attended_totals = dict(
+                    AttendanceRecord.objects.filter(
+                        enrollment_id__in=enr_ids,
+                        session__deleted_at__isnull=True,
+                    )
+                    .values("enrollment_id")
+                    .annotate(cnt=Count("id"))
+                    .values_list("enrollment_id", "cnt")
+                )
+                for enr in enrollments:
+                    total_s = course_session_totals.get(enr.course_id, 0)
+                    if total_s > 0:
+                        att = enr_attended_totals.get(enr.id, 0)
+                        pct = round((att / total_s) * 100, 1)
+                        if pct < 75.0:
+                            items.append({
+                                "id": f"risk-{enr.course_id}",
+                                "type": "warning",
+                                "title": f"{enr.course.name}: {pct}% attendance",
+                                "subtitle": "Below the 75% minimum threshold",
+                                "target_view": "dashboard",
+                                "timestamp": now.isoformat(),
+                            })
 
         return Response({
             "unread_count": len(items),

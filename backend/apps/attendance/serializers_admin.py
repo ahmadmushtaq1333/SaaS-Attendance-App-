@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import serializers
 from apps.attendance.models import AttendanceSession
 
@@ -20,7 +21,11 @@ class SessionAdminSerializer(serializers.ModelSerializer):
         )
 
     def get_session_number(self, obj):
+        num_map = self.context.get("session_number_map")
+        if num_map and obj.id in num_map:
+            return num_map[obj.id]
         return AttendanceSession.objects.filter(
             course_id=obj.course_id,
-            start_time__lte=obj.start_time
+        ).filter(
+            Q(start_time__lt=obj.start_time) | Q(start_time=obj.start_time, id__lte=obj.id)
         ).count()

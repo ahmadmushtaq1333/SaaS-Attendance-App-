@@ -54,7 +54,7 @@ class AdminSessionViewSet(viewsets.ModelViewSet):
         queryset = AttendanceSession.objects.select_related("course").annotate(
             present_count=Count("records", distinct=True),
             enrolled_count=Count("course__enrollments", distinct=True),
-        ).all().order_by("-start_time")
+        ).all().order_by("-start_time", "-id")
         queryset = scope_for_admin(
             self.request.user, 
             queryset,
@@ -62,3 +62,29 @@ class AdminSessionViewSet(viewsets.ModelViewSet):
             department_field="course__department"
         )
         return queryset
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+
+        # Batch-compute deterministic session numbers for all courses present on this page (eliminates N+1)
+        course_ids = list({s.course_id for s in items})
+        session_number_map = {}
+        if course_ids:
+            per_course_counter = {}
+            for s_id, c_id in (
+                AttendanceSession.objects.filter(course_id__in=course_ids)
+                .order_by("course_id", "start_time", "id")
+                .values_list("id", "course_id")
+            ):
+                next_num = per_course_counter.get(c_id, 0) + 1
+                per_course_counter[c_id] = next_num
+                session_number_map[s_id] = next_num
+
+        ctx = self.get_serializer_context()
+        ctx["session_number_map"] = session_number_map
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)

@@ -64,6 +64,7 @@ function AppShell() {
 
   // Teacher Console URL routing + live navbar badges (expiryTime avoids 1s App re-renders)
   const teacherRoute = useTeacherRoute();
+  const { reset: resetTeacherRoute } = teacherRoute;
   const [teacherPaletteOpen, setTeacherPaletteOpen] = useState(false);
   const [teacherLiveMeta, setTeacherLiveMeta] = useState({
     hasLive: false,
@@ -107,12 +108,15 @@ function AppShell() {
 
     const onLogout = () => {
       clearAuthTokens();
+      clearTeacherCache();
+      resetTeacherRoute();
+      setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
       setUser(null);
       setLoading(false);
     };
     window.addEventListener(AUTH_EVENTS.LOGOUT, onLogout);
     return () => window.removeEventListener(AUTH_EVENTS.LOGOUT, onLogout);
-  }, []);
+  }, [resetTeacherRoute]);
 
   useEffect(() => {
     if (user) {
@@ -131,6 +135,8 @@ function AppShell() {
     }
     clearAuthTokens();
     clearTeacherCache();
+    teacherRoute.reset();
+    setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
     setUser(null);
   };
 
@@ -227,6 +233,9 @@ function AppShell() {
       <div className="ui-fade-in">
         <Login
           onLoginSuccess={(loggedInUser) => {
+            clearTeacherCache();
+            teacherRoute.reset();
+            setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
             setUser(loggedInUser);
             if (loggedInUser.role === "student") setCurrentView("dashboard");
             else if (loggedInUser.role === "admin" || loggedInUser.is_staff) setCurrentView("admin");

@@ -1,4 +1,4 @@
-import { AUTH_EVENTS } from "../constants/events";
+import { AUTH_EVENTS } from "../constants/events.js";
 
 /**
  * Lightweight in-memory stale-while-revalidate cache for Teacher Console tabs.

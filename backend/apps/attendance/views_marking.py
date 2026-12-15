@@ -7,6 +7,7 @@ from apps.courses.models import Enrollment
 from .models import QRToken, AttendanceRecord
 from .serializers import AttendanceRecordSerializer
 from django.utils import timezone
+from django.db import IntegrityError
 from datetime import timedelta
 from dateutil import parser as date_parser
 from django.core.exceptions import ValidationError
@@ -45,14 +46,16 @@ class MarkAttendanceView(APIView):
         session = token.session
         course = session.course
 
-        # Enrollment check
+        # Enrollment check (only fetch needed columns to minimize scan stampede load)
         try:
-            enrollment = Enrollment.objects.get(student=request.user, course=course)
+            enrollment = Enrollment.objects.only("id", "course_id", "student_id").get(
+                student=request.user, course_id=session.course_id
+            )
         except Enrollment.DoesNotExist:
             return Response({"error": "You are not enrolled in this course."}, status=status.HTTP_400_BAD_REQUEST)
 
         # Duplicate check — return 200 with already_recorded flag and explicit warning message
-        if AttendanceRecord.objects.filter(enrollment=enrollment, session=session).exists():
+        if AttendanceRecord.objects.filter(enrollment_id=enrollment.id, session_id=session.id).exists():
             return Response(
                 {
                     "already_recorded": True,
@@ -61,13 +64,22 @@ class MarkAttendanceView(APIView):
                 status=status.HTTP_200_OK,
             )
 
-        # Create record
-        record = AttendanceRecord.objects.create(
-            enrollment=enrollment,
-            session=session,
-            timestamp=now,
-            sync_status="synced",
-        )
+        # Create record (handle concurrent double-tap race cleanly via IntegrityError)
+        try:
+            record = AttendanceRecord.objects.create(
+                enrollment=enrollment,
+                session=session,
+                timestamp=now,
+                sync_status="synced",
+            )
+        except IntegrityError:
+            return Response(
+                {
+                    "already_recorded": True,
+                    "message": "You have already marked attendance for this session. Duplicate scans are not allowed.",
+                },
+                status=status.HTTP_200_OK,
+            )
 
         # Feature 8.1: Broadcast live attendance event via WebSocket
         try:

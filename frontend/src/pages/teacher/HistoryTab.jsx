@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   History, Search, Trash2, Edit3, Check, X, Sliders, ChevronLeft, ChevronRight, RefreshCw, AlertCircle
 } from "lucide-react";
@@ -9,9 +9,11 @@ import ConfirmModal from "../../components/ui/ConfirmModal";
 import { SkeletonTable } from "../../components/ui/Skeleton";
 import { useToast } from "../../components/ui/ToastProvider";
 import { teacherCache } from "../../utils/teacherCache";
+import { reconcileSelectedCourseId } from "../../utils/teacherRouteUtils";
 
 export default function HistoryTab({
   courses = [],
+  coursesLoading = false,
   initialCourseId = null,
   onOpenOverride,
   onUpdateTopic,
@@ -19,7 +21,13 @@ export default function HistoryTab({
 }) {
   const toast = useToast();
 
-  const [courseFilter, setCourseFilter] = useState(initialCourseId ? String(initialCourseId) : "");
+  const [courseFilter, setCourseFilter] = useState(() =>
+    courses.length > 0
+      ? reconcileSelectedCourseId(initialCourseId, courses, { allowEmpty: true })
+      : initialCourseId
+      ? String(initialCourseId)
+      : ""
+  );
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [search, setSearch] = useState("");
@@ -39,9 +47,38 @@ export default function HistoryTab({
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchHistory = useCallback(async () => {
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
+
+  // Reconcile courseFilter against loaded courses so an invalid/stale courseId never yields empty history under "All Courses"
+  useEffect(() => {
+    if (coursesLoading || !courseFilter) return;
+    const validFilter = reconcileSelectedCourseId(courseFilter, courses, { allowEmpty: true });
+    if (validFilter !== courseFilter) {
+      setCourseFilter(validFilter);
+      setPage(1);
+    }
+  }, [courses, coursesLoading, courseFilter]);
+
+  const fetchHistory = useCallback(async ({ forceFresh = false } = {}) => {
+    // Wait for courses to finish loading if an initial course filter needs validation
+    if (coursesLoading && courseFilter) {
+      setLoading(true);
+      return;
+    }
+    if (courseFilter && courses.length > 0 && !courses.some((c) => String(c.id) === String(courseFilter))) {
+      return;
+    }
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const ctrl = new AbortController();
+    abortControllerRef.current = ctrl;
+    const seq = ++requestSeqRef.current;
+
     const cacheKey = `${page}|${courseFilter}|${dateFrom}|${dateTo}|${search.trim()}`;
-    const cached = teacherCache.history.get(cacheKey);
+    const cached = forceFresh ? null : teacherCache.history.get(cacheKey);
     if (cached) {
       setSessions(cached.results);
       setTotalCount(cached.count);
@@ -61,7 +98,11 @@ export default function HistoryTab({
       if (dateTo) params.set("date_to", dateTo);
       if (search.trim()) params.set("search", search.trim());
 
-      const res = await API.get(`/sessions/?${params.toString()}`);
+      const res = await API.get(`/sessions/?${params.toString()}`, {
+        signal: ctrl.signal,
+      });
+      if (seq !== requestSeqRef.current) return;
+
       const payload = Array.isArray(res.data)
         ? { results: res.data, count: res.data.length, total_pages: 1 }
         : {
@@ -69,28 +110,46 @@ export default function HistoryTab({
             count: res.data?.count || 0,
             total_pages: res.data?.total_pages || 1,
           };
+
+      // If deletions shrank total_pages below current page, clamp back cleanly
+      if (page > payload.total_pages) {
+        setPage(payload.total_pages);
+        return;
+      }
+
       teacherCache.history.set(cacheKey, payload);
+      setError("");
       setSessions(payload.results);
       setTotalCount(payload.count);
       setTotalPages(payload.total_pages);
     } catch (err) {
+      if (err.name === "CanceledError" || err.name === "AbortError" || seq !== requestSeqRef.current) {
+        return;
+      }
       if (!cached) {
         setError(err.response?.data?.error || "Failed to load session history.");
       }
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [page, courseFilter, dateFrom, dateTo, search]);
+  }, [courses, coursesLoading, page, courseFilter, dateFrom, dateTo, search]);
 
   useEffect(() => {
     fetchHistory();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [fetchHistory]);
 
   const handleUndoDelete = async (sessionId) => {
     try {
       await API.post(`/sessions/${sessionId}/restore/`);
+      teacherCache.history.clear();
+      teacherCache.reports.clear();
       toast.success("Session restored.");
-      fetchHistory();
+      fetchHistory({ forceFresh: true });
       onSessionDeletedOrRestored?.();
     } catch {
       toast.error("Failed to restore session.");
@@ -103,8 +162,10 @@ export default function HistoryTab({
     const id = deleteTarget.id;
     try {
       await API.delete(`/sessions/${id}/`);
+      teacherCache.history.clear();
+      teacherCache.reports.clear();
       setDeleteTarget(null);
-      fetchHistory();
+      fetchHistory({ forceFresh: true });
       onSessionDeletedOrRestored?.();
       toast.info("Session moved to trash.", 10000, {
         label: "Undo",
@@ -120,6 +181,7 @@ export default function HistoryTab({
   const handleSaveTopic = async (sessionId) => {
     const updated = await onUpdateTopic?.(sessionId, topicDraft.trim());
     if (updated) {
+      teacherCache.history.clear();
       setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, topic: updated.topic } : s)));
     }
     setEditingId(null);
@@ -152,7 +214,7 @@ export default function HistoryTab({
           </div>
         </div>
 
-        <button type="button" onClick={fetchHistory} className="btn-secondary" style={{ padding: "8px 12px", fontSize: 12.5 }}>
+        <button type="button" onClick={() => fetchHistory({ forceFresh: true })} className="btn-secondary" style={{ padding: "8px 12px", fontSize: 12.5 }}>
           <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
         </button>
       </div>
@@ -249,7 +311,7 @@ export default function HistoryTab({
       {error ? (
         <div className="alert alert-danger" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <span style={{ display: "flex", alignItems: "center", gap: 8 }}><AlertCircle size={15} /> {error}</span>
-          <button type="button" onClick={fetchHistory} className="btn-secondary" style={{ fontSize: 12 }}>Retry</button>
+          <button type="button" onClick={() => fetchHistory({ forceFresh: true })} className="btn-secondary" style={{ fontSize: 12 }}>Retry</button>
         </div>
       ) : loading ? (
         <SkeletonTable rows={6} columns={3} />
@@ -373,7 +435,9 @@ export default function HistoryTab({
                     sourceStartTime={s.start_time}
                     linkedCourses={linkedCourses}
                     onSuccess={() => {
-                      fetchHistory();
+                      teacherCache.history.clear();
+                      teacherCache.reports.clear();
+                      fetchHistory({ forceFresh: true });
                       onSessionDeletedOrRestored?.();
                     }}
                   />

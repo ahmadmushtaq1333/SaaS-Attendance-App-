@@ -10,20 +10,24 @@ from rest_framework_simplejwt.exceptions import InvalidToken
 class CookieJWTAuthentication(JWTAuthentication):
     """
     Authenticate via:
-      1. access_token HTTPOnly cookie (preferred – XSS-safe)
-      2. Authorization: Bearer <token> header (fallback for API clients / tests)
+      1. Authorization: Bearer <token> header (explicit client-managed token takes precedence
+         so a stale cross-site cookie can never shadow a newly authenticated user)
+      2. access_token HTTPOnly cookie (fallback for cookie-only browser clients)
     """
 
     def authenticate(self, request):
-        # --- Try cookie first ---
+        # --- Prefer explicit Authorization header when present ---
+        header = self.get_header(request)
+        if header is not None:
+            return super().authenticate(request)
+
+        # --- Fall back to HTTPOnly cookie ---
         raw_token = request.COOKIES.get("access_token")
         if raw_token:
             try:
                 validated = self.get_validated_token(raw_token)
                 return self.get_user(validated), validated
             except InvalidToken:
-                # Cookie present but invalid/expired → fall through to header
-                pass
+                return None
 
-        # --- Fall back to Authorization header ---
-        return super().authenticate(request)
+        return None

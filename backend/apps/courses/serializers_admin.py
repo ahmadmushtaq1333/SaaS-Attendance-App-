@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import serializers
 from apps.courses.models import Course, Enrollment, CourseInstructor
 from apps.institutions.serializers_admin import (
@@ -67,26 +68,33 @@ class CourseAdminWriteSerializer(serializers.ModelSerializer):
         )
 
     def _sync_instructors(self, course, teacher_ids):
-        """Single helper used by both create() and update()."""
+        """Single helper used by both create() and update(). Deduplicates IDs preserving primary order."""
         from django.contrib.auth import get_user_model
         User = get_user_model()
-        for i, t_id in enumerate(teacher_ids):
-            try:
-                teacher = User.objects.get(id=t_id, role="teacher")
-                CourseInstructor.objects.create(
-                    course=course,
-                    instructor=teacher,
-                    is_primary=(i == 0)
-                )
-            except User.DoesNotExist:
-                pass
+        unique_ids = list(dict.fromkeys(teacher_ids))
+        valid_teachers = {
+            t.id: t for t in User.objects.filter(id__in=unique_ids, role="teacher")
+        }
+        primary_assigned = False
+        for t_id in unique_ids:
+            teacher = valid_teachers.get(t_id)
+            if not teacher:
+                continue
+            CourseInstructor.objects.get_or_create(
+                course=course,
+                instructor=teacher,
+                defaults={"is_primary": not primary_assigned},
+            )
+            primary_assigned = True
 
+    @transaction.atomic
     def create(self, validated_data):
         teacher_ids = validated_data.pop("teacher_ids", [])
         course = Course.objects.create(**validated_data)
         self._sync_instructors(course, teacher_ids)
         return course
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         teacher_ids = validated_data.pop("teacher_ids", None)
         instance = super().update(instance, validated_data)

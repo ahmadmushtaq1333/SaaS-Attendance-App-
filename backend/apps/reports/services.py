@@ -51,6 +51,62 @@ def compute_course_student_metrics(course, date_from=None, date_to=None):
     return sessions, enrollments, attendance_set, session_present_counts, total_sessions
 
 
+def compute_multi_course_metrics(course_ids):
+    """
+    Batched O(1)-query version of compute_course_student_metrics across multiple courses.
+    Returns {course_id: (sessions, enrollments, attendance_set, session_present_counts, total_sessions)}
+    using at most 3 flat DB queries regardless of the number of courses.
+    """
+    if not course_ids:
+        return {}
+
+    sessions_by_course = {cid: [] for cid in course_ids}
+    all_session_ids = []
+    for s in (
+        AttendanceSession.objects.filter(course_id__in=course_ids)
+        .order_by("course_id", "start_time", "id")
+        .only("id", "start_time", "course_id", "is_replicated", "topic")
+    ):
+        sessions_by_course.setdefault(s.course_id, []).append(s)
+        all_session_ids.append(s.id)
+
+    enrollments_by_course = {cid: [] for cid in course_ids}
+    for enr in (
+        Enrollment.objects.filter(course_id__in=course_ids)
+        .select_related("student")
+        .order_by("course_id", "student__email")
+    ):
+        enrollments_by_course.setdefault(enr.course_id, []).append(enr)
+
+    attendance_by_course = {cid: set() for cid in course_ids}
+    present_counts_by_course = {cid: {} for cid in course_ids}
+    if all_session_ids:
+        session_to_course = {
+            s.id: cid
+            for cid, s_list in sessions_by_course.items()
+            for s in s_list
+        }
+        for enr_id, sess_id in AttendanceRecord.objects.filter(
+            session_id__in=all_session_ids
+        ).values_list("enrollment_id", "session_id"):
+            cid = session_to_course.get(sess_id)
+            if cid is not None:
+                attendance_by_course[cid].add((enr_id, sess_id))
+                p_map = present_counts_by_course[cid]
+                p_map[sess_id] = p_map.get(sess_id, 0) + 1
+
+    return {
+        cid: (
+            sessions_by_course[cid],
+            enrollments_by_course[cid],
+            attendance_by_course[cid],
+            present_counts_by_course[cid],
+            len(sessions_by_course[cid]),
+        )
+        for cid in course_ids
+    }
+
+
 def get_students_in_tier(course, tier):
     """Returns a list of emails of students in the specified attendance tier."""
     sessions, enrollments, attendance_set, _, total_sessions = compute_course_student_metrics(course)

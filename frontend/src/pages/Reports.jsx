@@ -1,8 +1,8 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import API from "../services/api";
 import {
   ArrowLeft, AlertTriangle, FileSpreadsheet, Sliders, Users, TrendingUp,
-  Search, ArrowUpDown, ChevronRight, RefreshCw
+  Search, ArrowUpDown, ChevronRight, RefreshCw, BookOpen
 } from "lucide-react";
 import SessionOverridePanel from "../components/SessionOverridePanel";
 import ConfirmModal from "../components/ui/ConfirmModal";
@@ -17,9 +17,12 @@ import { compareStudentsByRegNo, getStudentDisplayName, getStudentRegNo } from "
 import { getTierForPercentage, RISK_TIERS } from "../constants/riskTiers";
 import { formatLocalDate } from "../utils/date";
 import { teacherCache } from "../utils/teacherCache";
+import { reconcileSelectedCourseId } from "../utils/teacherRouteUtils";
 
 export default function Reports({
   user = null,
+  courses: propCourses = null,
+  coursesLoading: propCoursesLoading = false,
   courseId: initialCourseId,
   initialReportView = "summary",
   initialSessionId = null,
@@ -28,18 +31,30 @@ export default function Reports({
   onBack,
 }) {
   const toast = useToast();
+  const hasExternalCourses = Array.isArray(propCourses);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingSession, setDeletingSession] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
 
-  const [courses, setCourses] = useState(() => teacherCache.courses || []);
+  const [internalCourses, setInternalCourses] = useState(() => teacherCache.courses || []);
+  const [internalCoursesLoading, setInternalCoursesLoading] = useState(
+    () => !hasExternalCourses && !teacherCache.courses
+  );
+  const courses = hasExternalCourses ? propCourses : internalCourses;
+  const effectiveCoursesLoading = hasExternalCourses ? propCoursesLoading : internalCoursesLoading;
+
   const [activeCourseId, setActiveCourseId] = useState(() => {
-    if (initialCourseId) return String(initialCourseId);
-    if (teacherCache.courses?.length > 0) return String(teacherCache.courses[0].id);
-    return "";
+    const seeded = hasExternalCourses ? propCourses : teacherCache.courses || [];
+    if (seeded.length > 0) {
+      return reconcileSelectedCourseId(initialCourseId, seeded);
+    }
+    return initialCourseId ? String(initialCourseId) : "";
   });
   const initialCacheKey = `${activeCourseId}||`;
-  const initialCachedReport = activeCourseId ? teacherCache.reports.get(initialCacheKey) || null : null;
+  const initialCachedReport =
+    activeCourseId && courses.some((c) => String(c.id) === String(activeCourseId))
+      ? teacherCache.reports.get(initialCacheKey) || null
+      : null;
 
   const [report, setReport] = useState(initialCachedReport);
   const [sessions, setSessions] = useState(() => initialCachedReport?.session_list || []);
@@ -52,6 +67,8 @@ export default function Reports({
   const [loading, setLoading] = useState(!initialCachedReport);
   const [error, setError] = useState("");
   const [activeReportView, setActiveReportView] = useState(initialReportView || "summary");
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
 
   // Date range filter (F8)
   const [dateFrom, setDateFrom] = useState("");
@@ -84,36 +101,83 @@ export default function Reports({
     }
   }, [initialSessionId]);
 
+  // Fetch courses independently only if Reports is rendered standalone (outside TeacherConsole)
   useEffect(() => {
+    if (hasExternalCourses) return;
+    let cancelled = false;
     const fetchTeacherCourses = async () => {
+      if (!teacherCache.courses) setInternalCoursesLoading(true);
       try {
         const res = await API.get("/auth/courses/");
-        const list = res.data || [];
+        if (cancelled) return;
+        const list = Array.isArray(res.data) ? res.data : [];
         teacherCache.courses = list;
-        setCourses(list);
-        setActiveCourseId((prev) => prev || (list.length > 0 ? String(list[0].id) : ""));
+        setInternalCourses(list);
       } catch {
         /* handled by report error if needed */
+      } finally {
+        if (!cancelled) setInternalCoursesLoading(false);
       }
     };
     fetchTeacherCourses();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [hasExternalCourses]);
+
+  // Reconcile activeCourseId against the authenticated teacher's assigned courses
+  useEffect(() => {
+    if (effectiveCoursesLoading) return;
+    const validId = reconcileSelectedCourseId(activeCourseId, courses);
+    if (validId !== activeCourseId) {
+      setActiveCourseId(validId);
+      setError("");
+      if (onRouteSync) {
+        onRouteSync({
+          courseId: validId ? Number(validId) : null,
+          reportView: activeReportView,
+          sessionId: null,
+        });
+      }
+    }
+  }, [effectiveCoursesLoading, courses, activeCourseId, activeReportView, onRouteSync]);
 
   const fetchReports = useCallback(
     async ({ silent = false } = {}) => {
-      if (!activeCourseId) {
+      if (effectiveCoursesLoading) {
+        if (!silent) setLoading(true);
+        return;
+      }
+      if (courses.length === 0) {
+        setReport(null);
+        setSessions([]);
+        setSessionAttendance([]);
+        setError("");
         setLoading(false);
         return;
       }
+      if (!activeCourseId || !courses.some((c) => String(c.id) === String(activeCourseId))) {
+        return;
+      }
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const ctrl = new AbortController();
+      abortControllerRef.current = ctrl;
+      const seq = ++requestSeqRef.current;
+
       const cacheKey = `${activeCourseId}|${dateFrom}|${dateTo}`;
       const cached = teacherCache.reports.get(cacheKey);
+      if (!silent) {
+        setError("");
+      }
       if (cached && !silent) {
         setReport(cached);
         setSessions(cached.session_list || []);
         setLoading(false);
       } else if (!silent) {
         setLoading(true);
-        setError("");
       }
       try {
         const params = new URLSearchParams();
@@ -121,8 +185,13 @@ export default function Reports({
         if (dateTo) params.set("date_to", dateTo);
         const qs = params.toString() ? `?${params.toString()}` : "";
 
-        const res = await API.get(`/reports/course/${activeCourseId}/${qs}`);
+        const res = await API.get(`/reports/course/${activeCourseId}/${qs}`, {
+          signal: ctrl.signal,
+        });
+        if (seq !== requestSeqRef.current) return;
+
         teacherCache.reports.set(cacheKey, res.data);
+        setError("");
         setReport(res.data);
         const courseSessions = res.data.session_list || [];
         setSessions(courseSessions);
@@ -135,18 +204,27 @@ export default function Reports({
           setSelectedSessionId("");
         }
       } catch (err) {
+        if (err.name === "CanceledError" || err.name === "AbortError" || seq !== requestSeqRef.current) {
+          return;
+        }
         if (!silent && !cached) {
+          setReport(null);
+          setSessions([]);
+          setSessionAttendance([]);
           setError(err.response?.data?.error || "Failed to fetch report. Check your connection or permissions.");
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && seq === requestSeqRef.current) setLoading(false);
       }
     },
-    [activeCourseId, dateFrom, dateTo]
+    [effectiveCoursesLoading, courses, activeCourseId, dateFrom, dateTo]
   );
 
   useEffect(() => {
     fetchReports();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [fetchReports]);
 
   useEffect(() => {
@@ -175,6 +253,7 @@ export default function Reports({
         session_id: selectedSessionId,
         action: currentStatus ? "absent" : "present",
       });
+      teacherCache.history.clear();
       await fetchReports({ silent: true });
     } catch {
       setSessionAttendance(prev);
@@ -198,6 +277,7 @@ export default function Reports({
         session_id: selectedSessionId,
         action,
       });
+      teacherCache.history.clear();
       await fetchReports({ silent: true });
       toast.success(`Updated ${studentIds.length} student(s).`);
     } catch (err) {
@@ -211,6 +291,8 @@ export default function Reports({
   const handleUndoDelete = async (deletedId) => {
     try {
       await API.post(`/sessions/${deletedId}/restore/`);
+      teacherCache.history.clear();
+      teacherCache.reports.clear();
       toast.success("Session restored.");
       await fetchReports({ silent: true });
     } catch {
@@ -224,6 +306,8 @@ export default function Reports({
     const idToDelete = selectedSessionId;
     try {
       await API.delete(`/sessions/${idToDelete}/`);
+      teacherCache.history.clear();
+      teacherCache.reports.clear();
       setConfirmDeleteOpen(false);
       setSelectedSessionId("");
       await fetchReports({ silent: true });
@@ -421,6 +505,14 @@ export default function Reports({
 
       {loading ? (
         <SkeletonPage />
+      ) : !effectiveCoursesLoading && courses.length === 0 ? (
+        <div className="panel-pad glass-b no-print" style={{ textAlign: "center", padding: "48px 24px", borderRadius: 16 }}>
+          <BookOpen size={30} color="var(--cyan)" style={{ marginBottom: 10 }} />
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>No Courses Assigned</h3>
+          <p className="text-meta" style={{ marginTop: 6 }}>
+            You don&apos;t have any courses assigned yet. Once an administrator assigns a course, its attendance reports will appear here.
+          </p>
+        </div>
       ) : (
         <div className="no-print" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           {/* KPI Cards */}
@@ -643,7 +735,11 @@ export default function Reports({
                   bulkError={bulkError}
                   courses={courses}
                   activeCourseId={activeCourseId}
-                  onReplicated={() => fetchReports({ silent: true })}
+                  onReplicated={() => {
+                    teacherCache.history.clear();
+                    teacherCache.reports.clear();
+                    fetchReports({ silent: true });
+                  }}
                   onOpenStudent={openStudentProfile}
                 />
               ) : (

@@ -4,6 +4,7 @@ import { parseUTCDate } from "../utils/date";
 import { useQrRotation } from "./useQrRotation";
 import { useSessionWebSocket } from "./useSessionWebSocket";
 import { useToast } from "../components/ui/ToastProvider";
+import { teacherCache } from "../utils/teacherCache";
 
 const DURATION_STORAGE_PREFIX = "quorum_course_duration_";
 
@@ -64,7 +65,9 @@ export function useTeacherSession() {
     if (!silent) setCoursesLoading(true);
     try {
       const res = await API.get("/auth/courses/");
-      setCourses(Array.isArray(res.data) ? res.data : []);
+      const list = Array.isArray(res.data) ? res.data : [];
+      teacherCache.courses = list;
+      setCourses(list);
     } catch {
       setError("Failed to fetch assigned courses.");
     } finally {
@@ -270,6 +273,8 @@ export function useTeacherSession() {
         setSessionTimeLeft(
           Math.max(1, Math.floor((parseUTCDate(res.data.expiry_time) - new Date()) / 1000))
         );
+        teacherCache.history.clear();
+        teacherCache.reports.clear();
         fetchOverview({ silent: true });
         fetchCourses({ silent: true });
         toast.success(`Live session started for ${res.data.course_name || "course"}.`);
@@ -304,6 +309,8 @@ export function useTeacherSession() {
     setRecentScans([]);
     try {
       await API.post(`/sessions/${currentId}/stop/`);
+      teacherCache.history.clear();
+      teacherCache.reports.clear();
       toast.success("Attendance session ended.");
       fetchOverview({ silent: true });
       fetchCourses({ silent: true });
@@ -346,6 +353,8 @@ export function useTeacherSession() {
         if (activeSession?.id === sessionId) {
           setActiveSession(res.data);
         }
+        teacherCache.history.clear();
+        teacherCache.reports.clear();
         toast.success("Session topic saved.");
         return res.data;
       } catch (err) {
@@ -390,6 +399,8 @@ export function useTeacherSession() {
           session_id: activeSession.id,
           action: nextPresent ? "present" : "absent",
         });
+        teacherCache.reports.clear();
+        teacherCache.history.clear();
       } catch {
         toast.error("Failed to update student attendance status.");
         fetchRoster(activeSession.id, { silent: true });
@@ -399,6 +410,8 @@ export function useTeacherSession() {
   );
 
   const refreshAll = useCallback(() => {
+    teacherCache.history.clear();
+    teacherCache.reports.clear();
     fetchCourses({ silent: true });
     fetchOverview({ silent: true });
     fetchActiveSession();

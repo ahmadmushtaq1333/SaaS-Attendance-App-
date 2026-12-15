@@ -1,61 +1,71 @@
-const CACHE_NAME = "quorum-v1";
-const ASSETS = [
-  "/",
-  "/index.html",
-  "/src/main.jsx",
-  "/src/App.jsx",
-  "/src/index.css",
-  "/src/pages/Login.jsx",
-  "/src/pages/Dashboard.jsx",
-  "/src/pages/Scanner.jsx",
-  "/src/pages/Reports.jsx",
-  "/src/services/api.js",
-  "/src/services/offline.js",
+const CACHE_NAME = "quorum-v2";
+const STATIC_ASSETS = [
   "/manifest.json",
-  "/vite.svg"
+  "/favicon.svg",
+  "/quorum.svg",
+  "/icons.svg",
 ];
 
-// Install service worker and cache assets
+// Install service worker and cache lightweight static assets only
 self.addEventListener("install", (e) => {
   e.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS);
-    }).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(STATIC_ASSETS))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
   );
 });
 
-// Activate service worker and clear old caches
+// Activate service worker and purge legacy caches (including quorum-v1)
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.map((key) => {
+            if (key !== CACHE_NAME) {
+              return caches.delete(key);
+            }
+            return Promise.resolve();
+          })
+        )
+      )
+      .then(() => self.clients.claim())
   );
 });
 
-// Cache first, fall back to network strategy for cached assets
 self.addEventListener("fetch", (e) => {
-  // Only intercept HTTP/HTTPS (not chrome-extension or other protocols)
-  if (!e.request.url.startsWith(self.location.origin)) return;
+  const { request } = e;
 
-  // Don't intercept API calls (they are handled via Axios and localForage offline queue)
-  if (e.request.url.includes("/api/")) return;
+  // Only handle same-origin GET requests; never intercept API calls
+  if (request.method !== "GET") return;
+  if (!request.url.startsWith(self.location.origin)) return;
+  if (request.url.includes("/api/")) return;
 
+  // Network-first for HTML / SPA navigations so Vercel deployments always load fresh index.html
+  const accept = request.headers.get("accept") || "";
+  if (request.mode === "navigate" || accept.includes("text/html")) {
+    e.respondWith(
+      fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", copy)).catch(() => {});
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match("/index.html"))
+    );
+    return;
+  }
+
+  // Cache-first for versioned static assets (/assets/*, icons, manifest)
   e.respondWith(
-    caches.match(e.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-      return fetch(e.request).then((networkResponse) => {
-        // Cache new static resources dynamic caching if needed
-        return networkResponse;
-      });
+    caches.match(request).then((cachedResponse) => {
+      if (cachedResponse) return cachedResponse;
+      return fetch(request);
     })
   );
 });

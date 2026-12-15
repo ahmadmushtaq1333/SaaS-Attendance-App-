@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import serializers
 from .models import AttendanceSession, QRToken, AttendanceRecord
 from apps.courses.models import Course
@@ -49,7 +50,8 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
             return obj.session_number
         return AttendanceSession.objects.filter(
             course_id=obj.course_id,
-            start_time__lte=obj.start_time
+        ).filter(
+            Q(start_time__lt=obj.start_time) | Q(start_time=obj.start_time, id__lte=obj.id)
         ).count()
 
     def get_present_count(self, obj):
@@ -116,7 +118,8 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
             return num_map[obj.id]
         return AttendanceSession.objects.filter(
             course_id=obj.course_id,
-            start_time__lte=obj.start_time
+        ).filter(
+            Q(start_time__lt=obj.start_time) | Q(start_time=obj.start_time, id__lte=obj.id)
         ).count()
 
     def get_present_count(self, obj):

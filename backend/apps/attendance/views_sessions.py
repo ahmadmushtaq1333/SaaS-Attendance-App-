@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsTeacher
 from apps.accounts.registration_number import derive_registration_number
 from apps.accounts.services.audit_service import AuditLogService
-from apps.courses.models import Course, Enrollment
+from apps.courses.models import Course, CourseInstructor, Enrollment
 from .models import AttendanceRecord, AttendanceSession, QRToken
 from .serializers import AttendanceSessionListSerializer, AttendanceSessionSerializer
 
@@ -208,39 +208,45 @@ class AttendanceSessionCreateView(APIView):
     permission_classes = [IsAuthenticated, IsTeacher]
 
     def get(self, request):
-        base_qs = AttendanceSession.objects.filter(
-            course__course_instructors__instructor=request.user
-        ).distinct()
-
-        # Pre-compute true chronological session numbers per course in 1 lightweight query
-        session_number_map = {}
-        per_course_counter = {}
-        for s_id, c_id in base_qs.order_by("course_id", "start_time", "id").values_list("id", "course_id"):
-            next_num = per_course_counter.get(c_id, 0) + 1
-            per_course_counter[c_id] = next_num
-            session_number_map[s_id] = next_num
-
-        enrolled_count_map = dict(
-            Enrollment.objects.filter(course__course_instructors__instructor=request.user)
-            .values("course_id")
-            .annotate(cnt=Count("student_id", distinct=True))
-            .values_list("course_id", "cnt")
+        teacher_course_ids = list(
+            CourseInstructor.objects.filter(instructor=request.user).values_list("course_id", flat=True)
         )
 
-        qs = base_qs.select_related("course").annotate(
-            present_count=Count("records", distinct=True)
-        )
+        page_param = request.query_params.get("page")
+        if not teacher_course_ids:
+            if page_param is not None:
+                try:
+                    page = max(1, int(page_param))
+                except (TypeError, ValueError):
+                    page = 1
+                try:
+                    page_size = max(1, min(100, int(request.query_params.get("page_size", 15))))
+                except (TypeError, ValueError):
+                    page_size = 15
+                return Response({
+                    "count": 0,
+                    "page": page,
+                    "page_size": page_size,
+                    "total_pages": 1,
+                    "results": [],
+                })
+            return Response([])
+
+        # Filter strictly by pre-resolved teacher_course_ids (no course_instructors JOIN or DISTINCT needed)
+        filtered_qs = AttendanceSession.objects.filter(course_id__in=teacher_course_ids)
 
         course_param = request.query_params.get("course")
         if course_param:
             try:
-                qs = qs.filter(course_id=int(course_param))
+                parsed_course_id = int(course_param)
             except (TypeError, ValueError):
-                pass
+                parsed_course_id = None
+            if parsed_course_id is not None:
+                filtered_qs = filtered_qs.filter(course_id=parsed_course_id)
 
         active_param = request.query_params.get("active", "").lower()
         if active_param in ("1", "true"):
-            qs = qs.filter(is_replicated=False, expiry_time__gt=timezone.now())
+            filtered_qs = filtered_qs.filter(is_replicated=False, expiry_time__gt=timezone.now())
 
         current_tz = timezone.get_current_timezone()
         date_from = request.query_params.get("date_from")
@@ -248,7 +254,7 @@ class AttendanceSessionCreateView(APIView):
             try:
                 d_from = datetime.strptime(date_from, "%Y-%m-%d").date()
                 start_dt = timezone.make_aware(datetime.combine(d_from, time.min), current_tz)
-                qs = qs.filter(start_time__gte=start_dt)
+                filtered_qs = filtered_qs.filter(start_time__gte=start_dt)
             except ValueError:
                 pass
 
@@ -257,21 +263,57 @@ class AttendanceSessionCreateView(APIView):
             try:
                 d_to = datetime.strptime(date_to, "%Y-%m-%d").date()
                 end_dt = timezone.make_aware(datetime.combine(d_to, time.max), current_tz)
-                qs = qs.filter(start_time__lte=end_dt)
+                filtered_qs = filtered_qs.filter(start_time__lte=end_dt)
             except ValueError:
                 pass
 
         search_q = (request.query_params.get("search") or "").strip()
         if search_q:
-            qs = qs.filter(Q(course__name__icontains=search_q) | Q(topic__icontains=search_q))
+            filtered_qs = filtered_qs.filter(Q(course__name__icontains=search_q) | Q(topic__icontains=search_q))
 
-        qs = qs.order_by("-start_time", "-id")
-        serializer_ctx = {
-            "session_number_map": session_number_map,
-            "enrolled_count_map": enrolled_count_map,
-        }
+        ordered_qs = filtered_qs.order_by("-start_time", "-id")
 
-        page_param = request.query_params.get("page")
+        def _hydrate_items(page_items):
+            if not page_items:
+                return [], {}
+            item_ids = [s.id for s in page_items]
+            page_course_ids = list({s.course_id for s in page_items})
+
+            # Present counts only for returned sessions (1 flat aggregate query)
+            present_count_map = dict(
+                AttendanceRecord.objects.filter(session_id__in=item_ids)
+                .values("session_id")
+                .annotate(cnt=Count("id"))
+                .values_list("session_id", "cnt")
+            )
+            for s in page_items:
+                s.present_count = present_count_map.get(s.id, 0)
+
+            # Enrolled counts only for courses on this page (1 flat aggregate query)
+            enrolled_count_map = dict(
+                Enrollment.objects.filter(course_id__in=page_course_ids)
+                .values("course_id")
+                .annotate(cnt=Count("student_id", distinct=True))
+                .values_list("course_id", "cnt")
+            )
+
+            # True chronological session numbers only for courses on this page
+            session_number_map = {}
+            per_course_counter = {}
+            for s_id, c_id in (
+                AttendanceSession.objects.filter(course_id__in=page_course_ids)
+                .order_by("course_id", "start_time", "id")
+                .values_list("id", "course_id")
+            ):
+                next_num = per_course_counter.get(c_id, 0) + 1
+                per_course_counter[c_id] = next_num
+                session_number_map[s_id] = next_num
+
+            return page_items, {
+                "session_number_map": session_number_map,
+                "enrolled_count_map": enrolled_count_map,
+            }
+
         if page_param is not None:
             try:
                 page = max(1, int(page_param))
@@ -282,10 +324,12 @@ class AttendanceSessionCreateView(APIView):
             except (TypeError, ValueError):
                 page_size = 15
 
-            total_count = qs.count()
+            # Count directly on the un-annotated queryset (fast, exact, no GROUP BY subquery)
+            total_count = filtered_qs.count()
             total_pages = max(1, math.ceil(total_count / page_size))
             offset = (page - 1) * page_size
-            items = list(qs[offset: offset + page_size])
+            items = list(ordered_qs.select_related("course")[offset: offset + page_size])
+            items, serializer_ctx = _hydrate_items(items)
             serializer = AttendanceSessionListSerializer(items, many=True, context=serializer_ctx)
             return Response({
                 "count": total_count,
@@ -299,11 +343,13 @@ class AttendanceSessionCreateView(APIView):
         if limit_param:
             try:
                 limit = max(1, min(200, int(limit_param)))
-                qs = qs[:limit]
+                ordered_qs = ordered_qs[:limit]
             except (TypeError, ValueError):
                 pass
 
-        serializer = AttendanceSessionListSerializer(list(qs), many=True, context=serializer_ctx)
+        items = list(ordered_qs.select_related("course"))
+        items, serializer_ctx = _hydrate_items(items)
+        serializer = AttendanceSessionListSerializer(items, many=True, context=serializer_ctx)
         return Response(serializer.data)
 
     def post(self, request):

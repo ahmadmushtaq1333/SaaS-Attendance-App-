@@ -141,6 +141,5 @@ class LogoutView(APIView):
                 samesite=samesite_policy,
                 secure=is_secure,
             )
-            response.delete_cookie(cookie_name, path='/', samesite=samesite_policy)
 
         return response
