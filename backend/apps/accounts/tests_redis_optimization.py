@@ -85,7 +85,10 @@ class RedisConfigTests(TestCase):
         ch_cfg = build_channel_layer_config("redis://127.0.0.1:6379/0")
         self.assertEqual(cache_cfg["LOCATION"], "redis://127.0.0.1:6379/0")
         self.assertEqual(cache_cfg["OPTIONS"]["max_connections"], 64)
-        self.assertEqual(ch_cfg["CONFIG"]["hosts"], ["redis://127.0.0.1:6379/1"])
+        host_entry = ch_cfg["CONFIG"]["hosts"][0]
+        self.assertEqual(host_entry["address"], "redis://127.0.0.1:6379/1")
+        # Must exceed channels_redis brpop_timeout (5s) for redis-py 8.x compatibility
+        self.assertGreaterEqual(host_entry["socket_timeout"], 15)
         self.assertEqual(ch_cfg["CONFIG"]["capacity"], 200)
 
 

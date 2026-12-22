@@ -81,8 +81,8 @@ def build_redis_cache_config(
     cache_url = with_redis_db(redis_url, db_index)
     options = {
         "max_connections": max_connections,
-        "socket_connect_timeout": 2,
-        "socket_timeout": 2,
+        "socket_connect_timeout": 3,
+        "socket_timeout": 3,
         "retry_on_timeout": True,
         "health_check_interval": 30,
     }
@@ -98,12 +98,25 @@ def build_redis_cache_config(
 def build_channel_layer_config(redis_url: str, *, db_index: int = 1) -> dict:
     """
     Builds a memory-bounded channels_redis RedisChannelLayer configuration.
+
+    IMPORTANT (redis-py 8.x compatibility):
+      channels_redis.RedisChannelLayer waits on blocking BZPOPMIN with brpop_timeout=5s,
+      while redis==8.1.0 changed the default async socket_timeout from None to 5s — causing
+      exact 5s TimeoutError races on idle WebSockets. Explicitly setting socket_timeout=15
+      (3x brpop_timeout) ensures BZPOPMIN returns cleanly while still catching dead sockets.
     """
     channels_url = with_redis_db(redis_url, db_index)
     return {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [channels_url],
+            "hosts": [
+                {
+                    "address": channels_url,
+                    "socket_timeout": 15,
+                    "socket_connect_timeout": 5,
+                    "health_check_interval": 30,
+                }
+            ],
             "capacity": 200,
             "expiry": 60,
             "group_expiry": 7200,
