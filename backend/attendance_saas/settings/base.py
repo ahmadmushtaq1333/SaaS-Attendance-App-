@@ -182,6 +182,11 @@ CORS_ALLOW_HEADERS = [
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="Quorum <muhammadahmadmushtaq11@gmail.com>")
 
+# ── Public Web Origin (for Native Camera QR Universal Links) ──────────────────
+# Optional override (e.g. https://quorum.example.com). When blank, qr_service
+# falls back to EXPECTED_ORIGIN (ignoring placeholder) or https://{VERCEL_DOMAIN}.
+PUBLIC_WEB_URL = config("PUBLIC_WEB_URL", default="")
+
 # ── Celery & Redis Settings ────────────────────────────────────────────────────
 REDIS_URL = config("REDIS_URL", default="redis://127.0.0.1:6379/0")
 # Keep CELERY_WORKER_ENABLED=False by default on single-container Railway to save

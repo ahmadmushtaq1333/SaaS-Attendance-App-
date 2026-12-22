@@ -23,7 +23,12 @@ from shared.cache_utils import (
     request_matches_etag,
 )
 from .models import AttendanceRecord, AttendanceSession, QRToken
-from .qr_service import cache_qr_token, invalidate_session_qr_cache
+from .qr_service import (
+    FORCE_EXPIRE_OFFSET_SECONDS,
+    build_qr_scan_url,
+    cache_qr_token,
+    invalidate_session_qr_cache,
+)
 from .serializers import AttendanceSessionListSerializer, AttendanceSessionSerializer
 
 
@@ -58,7 +63,7 @@ class AttendanceSessionDetailView(APIView):
                 ws_updates["is_paused"] = paused
                 if paused:
                     session.qr_tokens.filter(expiry_time__gt=now).update(
-                        expiry_time=now - timedelta(seconds=10)
+                        expiry_time=now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS)
                     )
 
         extend_minutes = request.data.get("extend_minutes")
@@ -107,9 +112,11 @@ class AttendanceSessionDetailView(APIView):
         was_live = not session.is_replicated and session.expiry_time and session.expiry_time > now
         session.deleted_at = now
         if session.expiry_time and session.expiry_time > now:
-            session.expiry_time = now - timedelta(seconds=10)
+            session.expiry_time = now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS)
         session.save(update_fields=["deleted_at", "expiry_time"])
-        session.qr_tokens.filter(expiry_time__gt=now).update(expiry_time=now - timedelta(seconds=10))
+        session.qr_tokens.filter(expiry_time__gt=now).update(
+            expiry_time=now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS)
+        )
         invalidate_session_qr_cache(session.id)
         invalidate_session_present_count(session.id)
         invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
@@ -458,6 +465,7 @@ class AttendanceSessionQRView(APIView):
             return Response({
                 "id": session.id,
                 "token_uuid": None,
+                "scan_url": None,
                 "qr_code": None,
                 "token_expires_at": None,
                 "is_paused": session.is_paused,
@@ -469,6 +477,7 @@ class AttendanceSessionQRView(APIView):
             return Response({
                 "id": session.id,
                 "token_uuid": None,
+                "scan_url": None,
                 "qr_code": None,
                 "token_expires_at": None,
                 "is_paused": True,
@@ -487,14 +496,16 @@ class AttendanceSessionQRView(APIView):
         force = request.query_params.get("force", "0").lower() in ("1", "true")
         token = get_or_create_active_token(session, interval=interval, force=force)
         token_uuid_str = str(token.token_uuid)
+        scan_url = build_qr_scan_url(token_uuid_str)
 
         skip_image = request.query_params.get("lightweight", "0").lower() in ("1", "true")
-        qr_code = None if skip_image else generate_qr_data_uri(token.token_uuid)
+        qr_code = None if skip_image else generate_qr_data_uri(token.token_uuid, scan_url=scan_url)
         seconds_remaining = max(1, min(interval, int((token.expiry_time - now).total_seconds())))
 
         return Response({
             "id": session.id,
             "token_uuid": token_uuid_str,
+            "scan_url": scan_url,
             "qr_code": qr_code,
             "token_expires_at": token.expiry_time.isoformat(),
             "expires_in": seconds_remaining,
@@ -517,10 +528,10 @@ class AttendanceSessionStopView(APIView):
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
 
         now = timezone.now()
-        session.expiry_time = now - timedelta(seconds=10)
+        session.expiry_time = now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS)
         session.save(update_fields=["expiry_time"])
 
-        session.qr_tokens.all().update(expiry_time=now - timedelta(seconds=10))
+        session.qr_tokens.all().update(expiry_time=now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS))
         invalidate_session_qr_cache(session.id)
         invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
 

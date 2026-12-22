@@ -21,12 +21,14 @@ from shared.cache_utils import (
     safe_cache_set,
 )
 from .models import AttendanceRecord, AttendanceSession, QRToken
-from .qr_service import cache_qr_token, get_cached_qr_validation
+from .qr_service import cache_qr_token, extract_token_uuid, get_cached_qr_validation
 from .serializers import AttendanceRecordSerializer
 
 # Grace window (seconds) to absorb network latency around QR rotation.
-# A token scanned within its final QR_GRACE_SECONDS is still accepted.
+# Native camera launches take a few extra seconds (camera -> browser/app handoff),
+# while force-rotate/pause/stop/delete offset is 15s (> 10s) for 0-ms invalidation.
 QR_GRACE_SECONDS = 5
+NATIVE_CAMERA_GRACE_SECONDS = 10
 
 ENROLLED_COUNT_TTL_SECONDS = 60
 PRESENT_COUNT_TTL_SECONDS = 30
@@ -62,15 +64,17 @@ class MarkAttendanceView(APIView):
     permission_classes = [IsAuthenticated, IsStudent]
 
     def post(self, request):
-        token_uuid = request.data.get("token_uuid")
-        if not token_uuid:
+        raw_token = request.data.get("token_uuid")
+        if not raw_token:
             return Response({"error": "token_uuid is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Validate UUID format early in Python before hitting cache/DB
-        try:
-            normalized_uuid = str(uuid.UUID(str(token_uuid)))
-        except (ValueError, AttributeError, TypeError):
+        # Accept either a bare UUID or a full universal/deep-link scan URL (?t=<uuid>)
+        normalized_uuid = extract_token_uuid(raw_token)
+        if not normalized_uuid:
             return Response({"error": "Invalid QR code token"}, status=status.HTTP_400_BAD_REQUEST)
+
+        scan_source = str(request.data.get("source") or "in_app").strip().lower()
+        effective_grace = NATIVE_CAMERA_GRACE_SECONDS if scan_source == "native_camera" else QR_GRACE_SECONDS
 
         now = timezone.now()
         now_ts = now.timestamp()
@@ -81,6 +85,8 @@ class MarkAttendanceView(APIView):
             token_meta, session_state = cached_pair
             session_id = session_state["session_id"]
             course_id = session_state["course_id"]
+            course_name = session_state.get("course_name", "")
+            session_topic = session_state.get("topic", "")
             institution_id = session_state.get("institution_id")
             is_deleted = bool(session_state.get("deleted"))
             is_paused = bool(session_state.get("is_paused"))
@@ -96,6 +102,8 @@ class MarkAttendanceView(APIView):
             session = token.session
             session_id = session.id
             course_id = session.course_id
+            course_name = session.course.name if session.course else ""
+            session_topic = str(getattr(session, "topic", "") or "")
             institution_id = session.course.institution_id if session.course else None
             is_deleted = session.deleted_at is not None
             is_paused = bool(session.is_paused)
@@ -111,8 +119,14 @@ class MarkAttendanceView(APIView):
             return Response({"error": "This attendance session is no longer active."}, status=status.HTTP_400_BAD_REQUEST)
         if is_paused:
             return Response({"error": "Scanning is temporarily paused by your instructor."}, status=status.HTTP_400_BAD_REQUEST)
-        if (token_exp_ts + QR_GRACE_SECONDS) < now_ts:
-            return Response({"error": "QR code expired — please scan the latest code."}, status=status.HTTP_400_BAD_REQUEST)
+        if (token_exp_ts + effective_grace) < now_ts:
+            return Response(
+                {
+                    "error": "QR code expired — please scan the latest code.",
+                    "code": "TOKEN_EXPIRED",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if session_exp_ts < now_ts:
             return Response({"error": "This attendance session has ended."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -129,6 +143,8 @@ class MarkAttendanceView(APIView):
             return Response(
                 {
                     "already_recorded": True,
+                    "course_name": course_name,
+                    "session_topic": session_topic,
                     "message": "You have already marked attendance for this session. Duplicate scans are not allowed.",
                 },
                 status=status.HTTP_200_OK,
@@ -149,6 +165,8 @@ class MarkAttendanceView(APIView):
             return Response(
                 {
                     "already_recorded": True,
+                    "course_name": course_name,
+                    "session_topic": session_topic,
                     "message": "You have already marked attendance for this session. Duplicate scans are not allowed.",
                 },
                 status=status.HTTP_200_OK,
@@ -167,7 +185,10 @@ class MarkAttendanceView(APIView):
             pass
 
         serializer = AttendanceRecordSerializer(record)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        payload = dict(serializer.data)
+        payload["course_name"] = course_name
+        payload["session_topic"] = session_topic
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class SyncAttendanceView(APIView):
@@ -207,9 +228,8 @@ class SyncAttendanceView(APIView):
                 errors.append({"index": index, "error": f"Invalid timestamp format: {timestamp_str}"})
                 continue
 
-            try:
-                norm_uuid = str(uuid.UUID(str(token_uuid)))
-            except (ValueError, AttributeError, TypeError):
+            norm_uuid = extract_token_uuid(token_uuid)
+            if not norm_uuid:
                 errors.append({"index": index, "token_uuid": token_uuid, "error": "Invalid QR code token"})
                 continue
 

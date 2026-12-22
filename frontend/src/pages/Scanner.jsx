@@ -1,10 +1,13 @@
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useCallback } from "react";
 import jsQR from "jsqr";
 import API from "../services/api";
 import { saveScanOffline, getPendingScansCount, syncOfflineScans } from "../services/offline";
+import { extractTokenUuid, readInstantScanPref } from "../utils/qrToken";
+import { formatSessionDateTime } from "../utils/date";
+import { calculateSafetyMetrics } from "../utils/attendanceCalculator";
 import {
   Camera, RefreshCw, Wifi, WifiOff, CheckCircle, AlertCircle, Info, ScanLine,
-  ArrowLeft, ArrowRight, TrendingDown, Clock, CheckCircle2,
+  ArrowLeft, ChevronRight, TrendingDown, Clock, Calendar, CheckCircle2,
   XCircle, BookOpen, Shield
 } from "lucide-react";
 
@@ -12,18 +15,66 @@ import ProgressRing from "../components/ProgressRing";
 import DashboardActionCard from "../components/DashboardActionCard";
 import SafetyBadge from "../components/student/SafetyBadge";
 import AttendanceSafetyCalculator from "../components/student/AttendanceSafetyCalculator";
+import AttendanceHeatmap from "../components/student/AttendanceHeatmap";
+import { FadeSwitch } from "../components/ui/AnimatedPresence";
 
-export default function StudentDashboard({ user, initialView = "grid" }) {
+const ZOOM_LEVELS = [1, 2, 3];
+const CAMERA_GRANTED_KEY = "quorum_camera_granted";
+
+function readCameraGrantedPref() {
+  try {
+    return typeof window !== "undefined" && window.localStorage?.getItem(CAMERA_GRANTED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeCameraGrantedPref(granted) {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (granted) window.localStorage.setItem(CAMERA_GRANTED_KEY, "1");
+    else window.localStorage.removeItem(CAMERA_GRANTED_KEY);
+  } catch {
+    // Ignore private-mode storage errors
+  }
+}
+
+export default function StudentDashboard({
+  user,
+  initialView,
+  initialStatusMsg = null,
+  onConsumeLaunchState,
+}) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const isScanningRef = useRef(false);
+  const isStartingCameraRef = useRef(false);
+  const isInScannerViewRef = useRef(false);
+  const isMarkingRef = useRef(false);
+  const retryTimerRef = useRef(null);
+  const lastDecodeTsRef = useRef(0);
+  const rafIdRef = useRef(null);
+  const zoomRef = useRef(1);
+  const trackCapsRef = useRef(null);
+  const pinchStartDistRef = useRef(null);
+  const pinchStartZoomRef = useRef(1);
+  const handleQRMarkRef = useRef(null);
 
-  const [activeView, setActiveView] = useState(initialView);
+  const [activeView, setActiveView] = useState(() => {
+    if (initialView) return initialView;
+    return readInstantScanPref() ? "scanner" : "grid";
+  });
   const [attendanceFilter, setAttendanceFilter] = useState("all");
-  const [statusMsg, setStatusMsg] = useState({ text: "", type: "" });
+  const [statusMsg, setStatusMsg] = useState(() => initialStatusMsg || { text: "", type: "" });
   const [offlineCount, setOfflineCount] = useState(0);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [scanning, setScanning] = useState(false);
+  const [cameraState, setCameraState] = useState(() =>
+    readCameraGrantedPref() ? "starting" : "needs_permission"
+  ); // needs_permission | starting | active | denied | error
+  const [scanPhase, setScanPhase] = useState("idle"); // idle | processing | retrying
+  const [zoom, setZoom] = useState(1);
+  const [hasHardwareZoom, setHasHardwareZoom] = useState(false);
 
   // Attendance data
   const [courses, setCourses] = useState([]);
@@ -31,6 +82,126 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [courseDetail, setCourseDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  const activeViewRef = useRef(activeView);
+  const coursesRef = useRef(courses);
+  const internalDepthRef = useRef(0);
+
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
+
+  useEffect(() => {
+    coursesRef.current = courses;
+  }, [courses]);
+
+  // Sync student sub-views with browser/Android history so hardware Back button stays inside Quorum
+  const navigateToView = useCallback(
+    (nextView, { course = null, filter = null, replace = false } = {}) => {
+      if (filter !== null) setAttendanceFilter(filter);
+      if (nextView === "detail" && course) {
+        setSelectedCourse(course);
+      } else if (nextView !== "detail") {
+        setSelectedCourse(null);
+        setCourseDetail(null);
+      }
+      if (nextView !== "scanner") {
+        stopScanning();
+      }
+      setActiveView(nextView);
+
+      if (typeof window !== "undefined" && window.history?.pushState) {
+        const statePayload = {
+          quorumStudentView: nextView,
+          courseId: nextView === "detail" ? course?.course_id ?? null : null,
+        };
+        if (replace) {
+          window.history.replaceState(statePayload, "");
+        } else if (
+          window.history.state?.quorumStudentView !== nextView ||
+          window.history.state?.courseId !== statePayload.courseId
+        ) {
+          window.history.pushState(statePayload, "");
+          internalDepthRef.current += 1;
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!window.history.state?.quorumStudentView) {
+      if (activeViewRef.current !== "grid") {
+        // Seed a homepage entry underneath direct-launch views (e.g. "Open straight to camera")
+        // so the phone's hardware Back button lands on the homepage instead of closing the tab.
+        window.history.replaceState({ quorumStudentView: "grid", courseId: null }, "");
+        window.history.pushState({ quorumStudentView: activeViewRef.current, courseId: null }, "");
+        internalDepthRef.current = 1;
+      } else {
+        window.history.replaceState({ quorumStudentView: "grid", courseId: null }, "");
+      }
+    }
+
+    const handlePopState = (event) => {
+      internalDepthRef.current = Math.max(0, internalDepthRef.current - 1);
+      const targetView = event.state?.quorumStudentView || "grid";
+      const targetCourseId = event.state?.courseId || null;
+
+      if (targetView !== "scanner") {
+        isInScannerViewRef.current = false;
+        stopScanning();
+        setStatusMsg({ text: "", type: "" });
+      }
+
+      if (targetView === "detail" && targetCourseId) {
+        const found = coursesRef.current.find((c) => c.course_id === targetCourseId) || null;
+        setSelectedCourse(found);
+        setActiveView(found ? "detail" : "attendance");
+      } else {
+        setSelectedCourse(null);
+        setCourseDetail(null);
+        setActiveView(targetView);
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleBackNavigation = useCallback(() => {
+    const current = activeViewRef.current;
+    if (current === "grid") return;
+    // Only pop browser history when we actually pushed an earlier Quorum entry in this tab
+    if (typeof window !== "undefined" && internalDepthRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    if (current === "detail") {
+      navigateToView("attendance", { replace: true });
+    } else {
+      setStatusMsg({ text: "", type: "" });
+      navigateToView("grid", { replace: true });
+    }
+  }, [navigateToView]);
+
+  useEffect(() => {
+    if (initialView) {
+      navigateToView(initialView, { replace: true });
+    }
+    if (initialStatusMsg) {
+      setStatusMsg(initialStatusMsg);
+    }
+    if (initialView || initialStatusMsg) {
+      onConsumeLaunchState?.();
+    }
+  }, [initialView, initialStatusMsg, onConsumeLaunchState, navigateToView]);
+
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
 
   const fallbackName = user.email?.split("@")[0]?.split(".")[0];
   const displayName = user.full_name || (fallbackName ? fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1) : "Student");
@@ -79,9 +250,91 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
   };
 
 
-  const startScanning = async () => {
-    // Guard: mediaDevices API unavailable (HTTP context, restrictive WebView, old browser)
+  const applyZoom = useCallback(async (nextZoom) => {
+    const clamped = Math.max(1, Math.min(3, Number(nextZoom) || 1));
+    const rounded = Math.round(clamped * 10) / 10;
+    zoomRef.current = rounded;
+    setZoom(rounded);
+
+    const videoTrack = videoRef.current?.srcObject?.getVideoTracks?.()[0];
+    const caps = trackCapsRef.current;
+    if (videoTrack && caps?.zoom) {
+      const target = Math.max(caps.zoom.min, Math.min(caps.zoom.max, rounded));
+      try {
+        await videoTrack.applyConstraints({ advanced: [{ zoom: target }] });
+      } catch {
+        // Ignore if browser rejects dynamic zoom constraint; digital crop zoom handles it seamlessly
+      }
+    }
+  }, []);
+
+  const stopScanning = useCallback(() => {
+    if (rafIdRef.current) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (videoRef.current?.srcObject) {
+      videoRef.current.srcObject.getTracks().forEach((t) => t.stop());
+      videoRef.current.srcObject = null;
+    }
+    trackCapsRef.current = null;
+    setHasHardwareZoom(false);
+    setScanning(false);
+    setScanPhase("idle");
+    isScanningRef.current = false;
+    isStartingCameraRef.current = false;
+    isMarkingRef.current = false;
+  }, []);
+
+  const tick = useCallback((nowTs = 0) => {
+    if (!isScanningRef.current) return;
+    // Throttle CPU-heavy jsQR decoding to ~9 fps (110ms) and max 640px wide so 120Hz phones stay silky smooth
+    if (
+      !isMarkingRef.current &&
+      nowTs - lastDecodeTsRef.current >= 110 &&
+      videoRef.current?.readyState === videoRef.current.HAVE_ENOUGH_DATA
+    ) {
+      lastDecodeTsRef.current = nowTs;
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const vw = videoRef.current.videoWidth;
+        const vh = videoRef.current.videoHeight;
+        if (vw > 0 && vh > 0 && ctx) {
+          // Software center-crop zoom fallback when hardware camera zoom is unavailable (e.g. iOS Safari)
+          const effectiveDigitalZoom = trackCapsRef.current?.zoom ? 1 : Math.max(1, zoomRef.current);
+          const sw = Math.max(1, Math.floor(vw / effectiveDigitalZoom));
+          const sh = Math.max(1, Math.floor(vh / effectiveDigitalZoom));
+          const sx = Math.floor((vw - sw) / 2);
+          const sy = Math.floor((vh - sh) / 2);
+          const scale = Math.min(1, 640 / sw);
+          const dw = Math.max(1, Math.floor(sw * scale));
+          const dh = Math.max(1, Math.floor(sh * scale));
+          if (canvas.width !== dw) canvas.width = dw;
+          if (canvas.height !== dh) canvas.height = dh;
+          ctx.drawImage(videoRef.current, sx, sy, sw, sh, 0, 0, dw, dh);
+          const imageData = ctx.getImageData(0, 0, dw, dh);
+          const code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: "dontInvert" });
+          if (code?.data) {
+            handleQRMarkRef.current?.(code.data);
+          }
+        }
+      }
+    }
+    if (isScanningRef.current) {
+      rafIdRef.current = requestAnimationFrame(tick);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startScanning = useCallback(async () => {
+    if (isScanningRef.current || isStartingCameraRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraState("error");
       setStatusMsg({
         text: "Camera API unavailable. The app must be opened over HTTPS to access the camera.",
         type: "error",
@@ -89,88 +342,274 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
       return;
     }
 
+    isStartingCameraRef.current = true;
+    setCameraState("starting");
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
       });
 
+      // Remember permission grant so repeat scans never flash/ask "Enable Camera" again
+      writeCameraGrantedPref(true);
+
       const video = videoRef.current;
-      // ── Fix: set attributes BEFORE attaching stream ──────────────────────────
-      // Chrome Android requires playsinline & muted to be set on the element
-      // before srcObject is assigned, otherwise play() can be blocked silently.
+      // User left scanner view while lens was warming up — release stream cleanly
+      if (!video || !isInScannerViewRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        isStartingCameraRef.current = false;
+        return;
+      }
+
+      const videoTrack = stream.getVideoTracks?.()[0];
+      const caps = videoTrack?.getCapabilities ? videoTrack.getCapabilities() : null;
+      trackCapsRef.current = caps;
+      setHasHardwareZoom(Boolean(caps?.zoom));
+
       video.setAttribute("playsinline", "true");
       video.setAttribute("muted", "true");
-      video.muted = true; // also set as property for older browsers
+      video.muted = true;
       video.srcObject = stream;
-      await video.play(); // await so NotAllowedError surfaces if Chrome blocks autoplay
+      await video.play();
 
-      setScanning(true);
+      isStartingCameraRef.current = false;
       isScanningRef.current = true;
-      requestAnimationFrame(tick);
+      isMarkingRef.current = false;
+      lastDecodeTsRef.current = 0;
+      setScanning(true);
+      setCameraState("active");
+      setScanPhase("idle");
+      rafIdRef.current = requestAnimationFrame(tick);
+
+      if (caps?.zoom && zoomRef.current > 1) {
+        const target = Math.max(caps.zoom.min, Math.min(caps.zoom.max, zoomRef.current));
+        videoTrack.applyConstraints({ advanced: [{ zoom: target }] }).catch(() => {});
+      }
     } catch (err) {
-      // ── Fix: typed error messages per DOMException name ──────────────────────
+      isStartingCameraRef.current = false;
       if (err.name === "NotAllowedError") {
+        writeCameraGrantedPref(false);
+        setCameraState("denied");
         setStatusMsg({
-          text: "PERMISSION_DENIED", // sentinel value — rendered as JSX below
+          text: "PERMISSION_DENIED",
           type: "error",
         });
       } else if (err.name === "NotFoundError") {
+        setCameraState("error");
         setStatusMsg({ text: "No camera was found on this device.", type: "error" });
       } else if (err.name === "NotReadableError") {
+        setCameraState("error");
         setStatusMsg({ text: "Camera is in use by another app. Close it and try again.", type: "error" });
       } else {
+        setCameraState("error");
         setStatusMsg({ text: `Camera error: ${err.message}`, type: "error" });
       }
     }
-  };
+  }, [tick]);
 
-  const stopScanning = () => {
-    if (videoRef.current?.srcObject) {
-      videoRef.current.srcObject.getTracks().forEach(t => t.stop());
+  // Ask "Enable Camera" ONLY on the first scan (or if site data/permissions were cleared).
+  // Once granted, entering the scanner launches the live camera directly with zero extra tap or flash.
+  useEffect(() => {
+    if (activeView !== "scanner") {
+      isInScannerViewRef.current = false;
+      stopScanning();
+      return;
     }
-    setScanning(false);
-    isScanningRef.current = false;
-  };
 
-  const tick = () => {
-    if (!isScanningRef.current) return;
-    if (videoRef.current?.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext("2d");
-        const w = videoRef.current.videoWidth, h = videoRef.current.videoHeight;
-        if (w > 0 && h > 0) {
-          canvas.width = w; canvas.height = h;
-          ctx.drawImage(videoRef.current, 0, 0, w, h);
-          const imageData = ctx.getImageData(0, 0, w, h);
-          const code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: "dontInvert" });
-          if (code) { handleQRMark(code.data); stopScanning(); return; }
+    isInScannerViewRef.current = true;
+    let cancelled = false;
+    let permStatus = null;
+    let deferTimer = null;
+
+    // Defer hardware camera boot until AFTER the 560ms view glide finishes so Android Chrome stays 120fps smooth
+    const startAfterTransition = () => {
+      if (cancelled) return;
+      setCameraState("starting");
+      if (deferTimer) clearTimeout(deferTimer);
+      deferTimer = setTimeout(() => {
+        if (!cancelled && isInScannerViewRef.current) {
+          startScanning();
+        }
+      }, 480);
+    };
+
+    const initCameraPermissionFlow = async () => {
+      const grantedBefore = readCameraGrantedPref();
+
+      if (navigator.permissions?.query) {
+        try {
+          permStatus = await navigator.permissions.query({ name: "camera" });
+          if (cancelled) return;
+
+          if (permStatus.state === "granted") {
+            writeCameraGrantedPref(true);
+            startAfterTransition();
+          } else if (permStatus.state === "denied") {
+            writeCameraGrantedPref(false);
+            setCameraState("denied");
+          } else if (grantedBefore) {
+            // Browser reports "prompt" transiently even after grant — attempt direct start once
+            startAfterTransition();
+          } else {
+            setCameraState("needs_permission");
+          }
+
+          permStatus.onchange = () => {
+            if (cancelled) return;
+            if (permStatus.state === "granted") {
+              writeCameraGrantedPref(true);
+            } else if (permStatus.state === "denied") {
+              writeCameraGrantedPref(false);
+              setCameraState("denied");
+              stopScanning();
+            } else {
+              writeCameraGrantedPref(false);
+              setCameraState("needs_permission");
+            }
+          };
+          return;
+        } catch {
+          // Permissions API unavailable or doesn't support "camera" (e.g. older iOS Safari)
         }
       }
+
+      if (grantedBefore) {
+        startAfterTransition();
+      } else {
+        setCameraState("needs_permission");
+      }
+    };
+
+    initCameraPermissionFlow();
+
+    return () => {
+      cancelled = true;
+      isInScannerViewRef.current = false;
+      if (deferTimer) clearTimeout(deferTimer);
+      if (permStatus) permStatus.onchange = null;
+      stopScanning();
+    };
+  }, [activeView, startScanning, stopScanning]);
+
+  const handleTouchStart = (e) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDistRef.current = Math.hypot(dx, dy);
+      pinchStartZoomRef.current = zoomRef.current;
     }
-    if (isScanningRef.current) requestAnimationFrame(tick);
   };
 
-  const handleQRMark = async (tokenUuid) => {
+  const handleTouchMove = (e) => {
+    if (e.touches.length === 2 && pinchStartDistRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const scale = dist / pinchStartDistRef.current;
+      applyZoom(pinchStartZoomRef.current * scale);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    pinchStartDistRef.current = null;
+  };
+
+  const resumeScanningAfterRetry = (delayMs = 450) => {
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null;
+      isMarkingRef.current = false;
+      setScanPhase("idle");
+    }, delayMs);
+  };
+
+  const handleQRMark = async (rawPayload) => {
+    if (isMarkingRef.current) return;
+    const tokenUuid = extractTokenUuid(rawPayload);
+    if (!tokenUuid) {
+      isMarkingRef.current = true;
+      setScanPhase("retrying");
+      setStatusMsg({ text: "Not a valid Quorum QR code — keep aiming at the screen.", type: "info" });
+      resumeScanningAfterRetry(900);
+      return;
+    }
+
+    isMarkingRef.current = true;
+    setScanPhase("processing");
     setStatusMsg({ text: "Processing attendance scan…", type: "info" });
+
     if (navigator.onLine) {
+      const postMark = () =>
+        API.post("/attendance/mark/", {
+          token_uuid: tokenUuid,
+          source: "in_app",
+        });
+
       try {
-        const res = await API.post("/attendance/mark/", { token_uuid: tokenUuid });
-        
+        let res;
+        try {
+          res = await postMark();
+        } catch (firstErr) {
+          const isCanceledFirst =
+            firstErr.code === "ERR_CANCELED" ||
+            firstErr.name === "CanceledError" ||
+            firstErr.name === "AbortError";
+          if (!isCanceledFirst && (!firstErr.response || firstErr.code === "ECONNABORTED")) {
+            // One quick retry before falling back to the offline queue so transient blips don't queue unnecessarily
+            await new Promise((r) => setTimeout(r, 600));
+            res = await postMark();
+          } else {
+            throw firstErr;
+          }
+        }
+
+        const courseLabel = res.data?.course_name ? ` (${res.data.course_name})` : "";
         if (res.data?.already_recorded) {
-          setStatusMsg({ text: "You're already marked present for this session ✓", type: "success" });
+          setStatusMsg({ text: `You're already marked present${courseLabel} ✓`, type: "success" });
         } else {
-          setStatusMsg({ text: "Attendance marked successfully! ✓", type: "success" });
+          setStatusMsg({ text: `Attendance marked successfully${courseLabel}! ✓`, type: "success" });
         }
-        
-        fetchAttendanceSummary(); // refresh percentages after scan
+        stopScanning();
+        fetchAttendanceSummary();
       } catch (err) {
-        const data = err.response?.data;
-        if (data?.error === "QR code expired — please scan the latest code.") {
-          setStatusMsg({ text: "QR code just rotated — please scan the new code.", type: "info" });
-        } else {
-          setStatusMsg({ text: data?.error || "Error marking attendance", type: "error" });
+        const isCanceled =
+          err.code === "ERR_CANCELED" ||
+          err.name === "CanceledError" ||
+          err.name === "AbortError";
+        if (isCanceled) {
+          resumeScanningAfterRetry(300);
+          return;
         }
+
+        const data = err.response?.data;
+
+        // Lie-Fi Offline Rescue: only after retry also fails to reach the server
+        if (!err.response || err.code === "ECONNABORTED") {
+          try {
+            await saveScanOffline(tokenUuid);
+            setStatusMsg({
+              text: "Couldn't reach server — scan saved offline and will sync when reconnected.",
+              type: "info",
+            });
+            const count = await getPendingScansCount();
+            setOfflineCount(count);
+          } catch {
+            setStatusMsg({ text: "Couldn't reach server and local save failed. Please try again.", type: "error" });
+          }
+          stopScanning();
+          return;
+        }
+
+        // Smart Auto-Retry: keep camera warm when QR rotates mid-scan
+        if (data?.code === "TOKEN_EXPIRED" || data?.error === "QR code expired — please scan the latest code.") {
+          setScanPhase("retrying");
+          setStatusMsg({ text: "Code rotated — locking onto new code…", type: "info" });
+          resumeScanningAfterRetry(400);
+          return;
+        }
+
+        stopScanning();
+        setStatusMsg({ text: data?.error || "Error marking attendance", type: "error" });
       }
     } else {
       try {
@@ -178,9 +617,21 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
         setStatusMsg({ text: "Offline: Scan saved. Will sync when connected.", type: "info" });
         const count = await getPendingScansCount();
         setOfflineCount(count);
-      } catch { setStatusMsg({ text: "Failed to save scan locally.", type: "error" }); }
+      } catch {
+        setStatusMsg({ text: "Failed to save scan locally.", type: "error" });
+      }
+      stopScanning();
     }
   };
+  handleQRMarkRef.current = handleQRMark;
+
+  const cancelScanToHome = useCallback(() => {
+    isInScannerViewRef.current = false;
+    stopScanning();
+    setStatusMsg({ text: "", type: "" });
+    // Always navigate explicitly to homepage — never call history.back() which can close fresh tabs
+    navigateToView("grid", { replace: true });
+  }, [stopScanning, navigateToView]);
 
   const statusConfig = {
     success: { cls: "alert-success", Icon: CheckCircle },
@@ -226,68 +677,93 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
           
           {/* Overall Action Card */}
           <div className="glass-c" 
-               onClick={() => { setAttendanceFilter("all"); setActiveView("attendance"); }}
-               style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 12, cursor: "pointer", transition: "transform 0.2s ease", ':hover': { transform: 'scale(1.02)' } }}>
-            <ProgressRing pct={totalSessions === 0 ? 0 : overallPct} size={46} color={totalSessions === 0 ? "var(--text-muted)" : overallPct >= 75 ? "var(--emerald)" : "var(--warning)"} />
+               onClick={() => navigateToView("attendance", { filter: "all" })}
+               style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 12, cursor: "pointer", transition: "border-color 160ms ease, background 160ms ease" }}>
+            <ProgressRing pct={totalSessions === 0 ? 0 : overallPct} size={46} color={totalSessions === 0 ? "var(--text-muted)" : overallPct >= 75 ? "var(--emerald)" : "var(--tier-critical)"} />
             <div>
               <p className="text-meta" style={{ margin: 0, fontSize: 11, fontWeight: 600 }}>Overall Standing</p>
-              <div style={{ fontSize: 20, fontWeight: 700, color: totalSessions === 0 ? "var(--text-primary)" : overallPct >= 75 ? "var(--emerald)" : "var(--warning)" }}>{totalSessions === 0 ? "—" : `${overallPct}%`}</div>
+              <div style={{ fontSize: 20, fontWeight: 700, fontVariantNumeric: "tabular-nums", color: totalSessions === 0 ? "var(--text-primary)" : overallPct >= 75 ? "var(--emerald)" : "var(--tier-critical)" }}>{totalSessions === 0 ? "—" : `${overallPct}%`}</div>
             </div>
           </div>
           
           {/* At Risk Action Card */}
           <div className="glass-c" 
-               onClick={() => { if(atRiskCount > 0) { setAttendanceFilter("risk"); setActiveView("attendance"); } }}
-               style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 12, cursor: atRiskCount > 0 ? "pointer" : "default", opacity: atRiskCount === 0 ? 0.7 : 1 }}>
-            <div style={{ width: 46, height: 46, borderRadius: "50%", background: atRiskCount > 0 ? "rgba(248,113,113,0.15)" : "rgba(16,185,129,0.1)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              {atRiskCount > 0 ? <TrendingDown size={22} color="var(--danger)" /> : <CheckCircle2 size={22} color="var(--emerald)" />}
+               onClick={() => { if(atRiskCount > 0) navigateToView("attendance", { filter: "risk" }); }}
+               style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 12, cursor: atRiskCount > 0 ? "pointer" : "default", opacity: atRiskCount === 0 ? 0.78 : 1 }}>
+            <div style={{ width: 46, height: 46, borderRadius: "50%", background: atRiskCount > 0 ? "var(--tier-critical-bg)" : "var(--emerald-dim)", border: `1px solid ${atRiskCount > 0 ? "var(--tier-critical-border)" : "rgba(79, 142, 247, 0.28)"}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              {atRiskCount > 0 ? <TrendingDown size={22} color="var(--tier-critical)" /> : <CheckCircle2 size={22} color="var(--emerald)" />}
             </div>
             <div>
               <p className="text-meta" style={{ margin: 0, fontSize: 11, fontWeight: 600 }}>Courses at Risk</p>
-              <div style={{ fontSize: 20, fontWeight: 700, color: atRiskCount > 0 ? "var(--danger)" : "var(--emerald)" }}>{atRiskCount} {atRiskCount === 0 && <span style={{fontSize: 11, fontWeight: "normal"}}>Safe</span>}</div>
+              <div style={{ fontSize: 20, fontWeight: 700, fontVariantNumeric: "tabular-nums", color: atRiskCount > 0 ? "var(--tier-critical)" : "var(--emerald)" }}>{atRiskCount} {atRiskCount === 0 && <span style={{fontSize: 11, fontWeight: "normal"}}>Safe</span>}</div>
             </div>
           </div>
 
         </div>
       </div>
 
-      {/* ── Back button ── */}
-      {activeView !== "grid" && (
-        <div>
-          <button onClick={() => { setActiveView("grid"); setSelectedCourse(null); setCourseDetail(null); stopScanning(); setStatusMsg({ text: "", type: "" }); }}
-            className="btn-secondary" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", fontSize: 13, borderRadius: 8 }}>
-            <ArrowLeft size={14} /> Back to Dashboard
-          </button>
-        </div>
-      )}
+      {/* ── Unified View Transitions (Back button + Scan shortcut animate together with zero layout jump) ── */}
+      <FadeSwitch activeKey={activeView}>
+        {activeView !== "grid" && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+              marginBottom: 14,
+            }}
+          >
+            <button
+              type="button"
+              onClick={handleBackNavigation}
+              className="btn-secondary"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", fontSize: 13, borderRadius: 8 }}
+            >
+              <ArrowLeft size={14} /> {activeView === "detail" ? "Back to Courses" : "Back to Dashboard"}
+            </button>
 
-      {/* ── Premium Action Grid ── */}
-      {activeView === "grid" && (
+            {activeView !== "scanner" && (
+              <button
+                type="button"
+                onClick={() => navigateToView("scanner")}
+                className="btn-primary"
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", fontSize: 13, borderRadius: 8 }}
+              >
+                <ScanLine size={14} /> Scan QR
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* ── Premium Action Grid ── */}
+        {activeView === "grid" && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 16 }}>
-          <DashboardActionCard
+            <DashboardActionCard
             icon={ScanLine} color="var(--emerald)" title="Scan QR Code"
             description="Tap here to instantly open your camera and mark your attendance."
             buttonText="Open Scanner"
-            onClick={() => setActiveView("scanner")}
+            onClick={() => navigateToView("scanner")}
           />
           <DashboardActionCard
             icon={BookOpen} color="var(--purple)" title="Course Details"
             description="View your attendance history for all enrolled subjects."
             buttonText="View Details"
-            onClick={() => { setAttendanceFilter("all"); setActiveView("attendance"); }}
+            onClick={() => navigateToView("attendance", { filter: "all" })}
           />
           <DashboardActionCard
             icon={Shield} color="var(--cyan)" title="Attendance Safety"
             description="See how many classes you can safely miss or need to attend."
             buttonText="Check Safety"
-            onClick={() => setActiveView("calculator")}
+            onClick={() => navigateToView("calculator")}
           />
         </div>
       )}
 
       {/* ── QR Scanner Panel ── */}
       {activeView === "scanner" && (
-        <div className="panel-pad" style={{ background: "var(--glass-b)", border: "1px solid var(--glass-border)", borderRadius: 16, backdropFilter: "blur(12px)", maxWidth: 560, margin: "0 auto", width: "100%" }}>
+        <div className="panel-pad glass-b" style={{ borderRadius: 16, maxWidth: 560, margin: "0 auto", width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 20 }}>
             <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(79,142,247,0.15)", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <ScanLine size={22} color="var(--emerald)" />
@@ -321,30 +797,149 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
             </div>
           )}
 
-          <div style={{ position: "relative", width: "100%", aspectRatio: "4/3", background: "rgba(7,17,31,0.8)", borderRadius: 16, border: "1px solid rgba(255,255,255,0.12)", overflow: "hidden", marginBottom: 20 }}>
-            <video ref={videoRef} muted playsInline style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            style={{
+              position: "relative",
+              width: "100%",
+              aspectRatio: "4/3",
+              background: "rgba(7,17,31,0.8)",
+              borderRadius: 16,
+              border: "1px solid rgba(255,255,255,0.12)",
+              overflow: "hidden",
+              marginBottom: 14,
+              touchAction: "none",
+            }}
+          >
+            <video
+              ref={videoRef}
+              muted
+              playsInline
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                opacity: scanning ? 1 : 0,
+                transform: !hasHardwareZoom && zoom > 1 ? `scale(${zoom})` : "none",
+                transformOrigin: "center center",
+                transition: "opacity 260ms ease, transform 180ms ease-out",
+              }}
+            />
             <canvas ref={canvasRef} style={{ display: "none" }} />
             {scanning && (
-              <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
-                <div style={{ width: 180, height: 180, border: "2px solid var(--emerald)", borderRadius: 12, boxShadow: "0 0 24px rgba(79,142,247,0.4), inset 0 0 24px rgba(79,142,247,0.08)", animation: "scanPulse 2s ease-in-out infinite" }} />
-                <style>{`@keyframes scanPulse { 0%,100%{box-shadow:0 0 20px rgba(79,142,247,0.3),inset 0 0 20px rgba(79,142,247,0.06)} 50%{box-shadow:0 0 40px rgba(79,142,247,0.5),inset 0 0 30px rgba(79,142,247,0.12)} }`}</style>
-              </div>
+              <>
+                {/* Crisp static hairline viewfinder frame (zero box-shadow repaint overhead on live video) */}
+                <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
+                  <div
+                    style={{
+                      width: 184,
+                      height: 184,
+                      border: `1.5px solid ${scanPhase === "retrying" ? "var(--warning)" : "rgba(79, 142, 247, 0.85)"}`,
+                      borderRadius: 14,
+                      transition: "border-color 180ms ease",
+                    }}
+                  />
+                </div>
+
+                {/* Inline Retrying / Processing Pill (no backdrop-filter blur over live video) */}
+                {scanPhase !== "idle" && (
+                  <div
+                    className="ui-fade-in"
+                    style={{
+                      position: "absolute",
+                      top: 12,
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      padding: "5px 12px",
+                      borderRadius: 99,
+                      background: "rgba(6, 11, 24, 0.88)",
+                      border: `1px solid ${scanPhase === "retrying" ? "rgba(245,158,11,0.5)" : "rgba(79,142,247,0.5)"}`,
+                      color: scanPhase === "retrying" ? "#FCD34D" : "#93C5FD",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    {scanPhase === "retrying" ? "Code rotated — retrying…" : "Verifying…"}
+                  </div>
+                )}
+
+                {/* Back-Row Quick Zoom Pills (1x / 2x / 3x — no hint text, no blur overhead) */}
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: 12,
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: 4,
+                    borderRadius: 99,
+                    background: "rgba(6, 11, 24, 0.82)",
+                    border: "1px solid rgba(148, 187, 255, 0.22)",
+                  }}
+                >
+                  {ZOOM_LEVELS.map((lvl) => {
+                    const active = Math.abs(zoom - lvl) < 0.25;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => applyZoom(lvl)}
+                        aria-label={`Zoom ${lvl}x`}
+                        aria-pressed={active}
+                        style={{
+                          border: "none",
+                          cursor: "pointer",
+                          borderRadius: 99,
+                          padding: "5px 12px",
+                          fontSize: 12,
+                          fontWeight: 700,
+                          fontFamily: "inherit",
+                          background: active ? "var(--emerald)" : "transparent",
+                          color: active ? "#07111F" : "rgba(255,255,255,0.88)",
+                          transition: "background 140ms ease, color 140ms ease",
+                        }}
+                      >
+                        {lvl}x
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
             )}
             {!scanning && (
-              <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, background: "rgba(7,17,31,0.6)", backdropFilter: "blur(4px)" }}>
-                <div style={{ width: 60, height: 60, background: "var(--emerald-dim)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", border: "1px solid rgba(79,142,247,0.3)" }}>
-                  <Camera size={26} color="var(--emerald)" />
-                </div>
-                <button onClick={startScanning} className="btn-primary" style={{ gap: 8 }}>
-                  <ScanLine size={16} /> Enable Camera
-                </button>
+              <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, background: "rgba(6,11,24,0.92)" }}>
+                {cameraState === "starting" ? (
+                  <>
+                    <Camera size={26} color="var(--text-muted)" />
+                    <span style={{ fontSize: 13, color: "var(--text-muted)", fontWeight: 500 }}>
+                      Opening camera…
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ width: 56, height: 56, background: "var(--emerald-dim)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", border: "1px solid rgba(79,142,247,0.3)" }}>
+                      <Camera size={24} color="var(--emerald)" />
+                    </div>
+                    <button type="button" onClick={startScanning} className="btn-primary" style={{ gap: 8 }}>
+                      <ScanLine size={16} /> {cameraState === "needs_permission" ? "Enable Camera" : "Retry Camera"}
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {scanning && (
-              <button onClick={stopScanning} className="btn-secondary" style={{ width: "100%", justifyContent: "center" }}>Cancel Scan</button>
+              <button type="button" onClick={cancelScanToHome} className="btn-secondary" style={{ width: "100%", justifyContent: "center" }}>
+                Cancel Scan
+              </button>
             )}
             {offlineCount > 0 && isOnline && (
               <button onClick={triggerSync} className="btn-primary" style={{ width: "100%", justifyContent: "center" }}>
@@ -355,79 +950,217 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
         </div>
       )}
 
-      {/* ── Course Details & Filtered List ── */}
+      {/* ── Courses — Sleek Bento Card Grid (Concept 1) ── */}
       {activeView === "attendance" && !selectedCourse && (
-        <div className="panel-pad" style={{ background: "var(--glass-b)", border: "1px solid var(--glass-border)", borderRadius: 16, backdropFilter: "blur(12px)" }}>
-          
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 16, marginBottom: 20 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(167,139,250,0.15)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <BookOpen size={22} color="var(--purple)" />
-              </div>
-              <div>
-                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Course Details</h2>
-                <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>Select a course to view history</p>
-              </div>
-            </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* Clean Header Row + Hairline Segmented Control */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em", color: "var(--text-primary)" }}>
+              Courses
+            </h2>
 
-            {/* Smart View Toggles */}
-            <div style={{ display: "flex", gap: 8, background: "rgba(255,255,255,0.03)", padding: 4, borderRadius: 10, border: "1px solid rgba(255,255,255,0.05)" }}>
-              <button onClick={() => setAttendanceFilter("all")} 
-                      style={{ padding: "6px 14px", fontSize: 13, fontWeight: 600, borderRadius: 6, border: "none", cursor: "pointer",
-                               background: attendanceFilter === "all" ? "var(--purple)" : "transparent",
-                               color: attendanceFilter === "all" ? "#fff" : "var(--text-secondary)" }}>
-                All Courses
-              </button>
-              <button onClick={() => setAttendanceFilter("risk")} 
-                      style={{ padding: "6px 14px", fontSize: 13, fontWeight: 600, borderRadius: 6, border: "none", cursor: "pointer",
-                               background: attendanceFilter === "risk" ? "var(--danger)" : "transparent",
-                               color: attendanceFilter === "risk" ? "#fff" : "var(--text-secondary)" }}>
-                At Risk
-              </button>
+            <div
+              role="tablist"
+              aria-label="Filter courses"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 2,
+                padding: 3,
+                borderRadius: 10,
+                background: "var(--glass-b)",
+                border: "1px solid var(--glass-border)",
+              }}
+            >
+              {[
+                { id: "all", label: `All (${courses.length})` },
+                { id: "risk", label: `At Risk (${atRiskCount})` },
+              ].map((tab) => {
+                const isActive = attendanceFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setAttendanceFilter(tab.id)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "6px 12px",
+                      fontSize: 12.5,
+                      fontWeight: isActive ? 600 : 500,
+                      borderRadius: 7,
+                      border: "none",
+                      cursor: "pointer",
+                      background: isActive ? "rgba(79, 142, 247, 0.16)" : "transparent",
+                      color: isActive ? "var(--text-primary)" : "var(--text-muted)",
+                      transition: "background 180ms ease, color 180ms ease",
+                      fontFamily: "inherit",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {isActive && (
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          background: tab.id === "risk" ? "var(--tier-critical)" : "var(--emerald)",
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {coursesLoading ? (
-            <div style={{ textAlign: "center", padding: "32px 0", color: "var(--text-muted)" }}>Loading attendance data…</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 14 }}>
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="skeleton-block" style={{ height: 126, borderRadius: 16 }} />
+              ))}
+            </div>
           ) : filteredCourses.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "40px 0", color: "var(--text-muted)" }}>
-              <CheckCircle2 size={32} color="var(--emerald)" style={{ margin: "0 auto 12px", opacity: 0.5 }} />
-              <p>No courses found in this category.</p>
+            <div
+              className="glass-b"
+              style={{
+                textAlign: "center",
+                padding: "40px 20px",
+                borderRadius: 16,
+                color: "var(--text-muted)",
+                fontSize: 13.5,
+              }}
+            >
+              No courses match this filter.
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {filteredCourses.map(course => {
-                const pct = course.total_sessions > 0 ? course.attendance_percentage : 0;
-                const displayPct = course.total_sessions > 0 ? `${pct}%` : "—";
-                const color = course.total_sessions === 0 ? "var(--text-muted)" : pct >= 75 ? "var(--emerald)" : pct >= 50 ? "var(--warning)" : "var(--danger)";
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
+                gap: 14,
+              }}
+            >
+              {filteredCourses.map((course) => {
+                const total = course.total_sessions || 0;
+                const attended = course.attended_count || 0;
+                const pct = total > 0 ? Number(course.attendance_percentage) : 0;
+                const displayPct = total > 0 ? `${pct % 1 === 0 ? pct : pct.toFixed(1)}%` : "—";
+                const accentColor =
+                  total === 0
+                    ? "var(--text-muted)"
+                    : pct >= 75
+                    ? "var(--emerald)"
+                    : "var(--tier-critical)";
+                const safety = calculateSafetyMetrics(attended, total, 75);
+                const sessionWord = total === 1 ? "session" : "sessions";
+                const statusCopy =
+                  total === 0
+                    ? "No sessions yet"
+                    : safety.status === "safe"
+                    ? `${attended} / ${total} ${sessionWord} · Can miss ${safety.safeToMiss}`
+                    : safety.status === "edge"
+                    ? `${attended} / ${total} ${sessionWord} · On track`
+                    : `Attend next ${safety.neededToRecover} ${safety.neededToRecover === 1 ? "class" : "classes"} · ${attended} / ${total} ${sessionWord}`;
+                const highlightMeta = total > 0 && (safety.status === "warning" || safety.status === "critical");
+
                 return (
-                  <div key={course.course_id}
-                    onClick={() => { setSelectedCourse(course); setActiveView("detail"); fetchCourseDetail(course.course_id); }}
-                    style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 16px", background: "rgba(255,255,255,0.03)", borderRadius: 12, border: `1px solid ${course.is_at_risk ? "rgba(248,113,113,0.25)" : "rgba(255,255,255,0.06)"}`, cursor: "pointer", transition: "all 0.2s ease", flexWrap: "wrap" }}
-                    onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.06)"}
-                    onMouseLeave={e => e.currentTarget.style.background = "rgba(255,255,255,0.03)"}
+                  <button
+                    key={course.course_id}
+                    type="button"
+                    className="glass-a"
+                    onClick={() => {
+                      navigateToView("detail", { course });
+                      fetchCourseDetail(course.course_id);
+                    }}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      fontFamily: "inherit",
+                      padding: "20px 22px",
+                      borderRadius: 16,
+                      border: "1px solid var(--glass-border)",
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 14,
+                      color: "var(--text-primary)",
+                      transition: "border-color 180ms ease, background 180ms ease",
+                    }}
                   >
-                    <ProgressRing pct={pct} size={48} color={color} />
-                    <div style={{ flex: "1 1 180px", minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 15 }}>{course.course_name}</div>
-                      <div className="text-meta">{course.institution_name || "—"}</div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                          {course.attended_count} / {course.total_sessions} sessions
-                        </span>
-                        <SafetyBadge attended={course.attended_count} total={course.total_sessions} />
+                    {/* Top Row: Bold Course Title + Large Tabular % */}
+                    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 14 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontSize: 16,
+                            fontWeight: 600,
+                            lineHeight: 1.32,
+                            letterSpacing: "-0.015em",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          {course.course_name}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 26,
+                          fontWeight: 700,
+                          lineHeight: 1.05,
+                          letterSpacing: "-0.03em",
+                          color: accentColor,
+                          fontVariantNumeric: "tabular-nums",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {displayPct}
                       </div>
                     </div>
-                    <div style={{ textAlign: "right", marginLeft: "auto" }}>
-                      <div style={{ fontSize: 20, fontWeight: 700, color }}>{displayPct}</div>
-                      {course.is_at_risk && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--danger)", fontSize: 11, marginTop: 2 }}>
-                          <TrendingDown size={11} /> At Risk
-                        </div>
-                      )}
+
+                    {/* Slim 4px Hairline Progress Bar */}
+                    <div
+                      style={{
+                        width: "100%",
+                        height: 4,
+                        borderRadius: 99,
+                        background: "rgba(148, 187, 255, 0.14)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          borderRadius: 99,
+                          background: accentColor,
+                          transform: `scaleX(${Math.max(0, Math.min(1, total > 0 ? pct / 100 : 0))})`,
+                          transformOrigin: "left center",
+                        }}
+                      />
                     </div>
-                    <ArrowRight size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                  </div>
+
+                    {/* Quiet Bottom Meta Row */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        fontSize: 12.5,
+                        color: highlightMeta ? accentColor : "var(--text-muted)",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      <span>{statusCopy}</span>
+                      <ChevronRight size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                    </div>
+                  </button>
                 );
               })}
             </div>
@@ -435,80 +1168,191 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
         </div>
       )}
 
-      {/* ── Session History Detail ── */}
-      {activeView === "detail" && selectedCourse && (
-        <div className="panel-pad" style={{ background: "var(--glass-b)", border: "1px solid var(--glass-border)", borderRadius: 16, backdropFilter: "blur(12px)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8, flexWrap: "wrap" }}>
-            <ProgressRing pct={selectedCourse.total_sessions > 0 ? selectedCourse.attendance_percentage : 0} size={48}
-              color={selectedCourse.total_sessions === 0 ? "var(--text-muted)" : selectedCourse.attendance_percentage >= 75 ? "var(--emerald)" : "var(--danger)"} />
-            <div style={{ minWidth: 0, flex: "1 1 180px" }}>
-              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{selectedCourse.course_name}</h2>
-              <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>{selectedCourse.institution_name}</p>
-            </div>
-            <div style={{ marginLeft: "auto", textAlign: "right" }}>
-              <div style={{ fontSize: 24, fontWeight: 700, color: selectedCourse.total_sessions === 0 ? "var(--text-muted)" : selectedCourse.attendance_percentage >= 75 ? "var(--emerald)" : "var(--danger)" }}>
-                {selectedCourse.total_sessions > 0 ? `${Number(selectedCourse.attendance_percentage).toFixed(1)}%` : "—"}
-              </div>
-              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                {selectedCourse.attended_count} / {selectedCourse.total_sessions} sessions
-              </div>
-            </div>
-          </div>
+      {/* ── Individual Course Detail — Redesigned Bento View ── */}
+      {activeView === "detail" && selectedCourse && (() => {
+        const total = selectedCourse.total_sessions || 0;
+        const attended = selectedCourse.attended_count || 0;
+        const missed = Math.max(0, total - attended);
+        const pct = total > 0 ? Number(selectedCourse.attendance_percentage) : 0;
+        const displayPct = total > 0 ? `${pct % 1 === 0 ? pct : pct.toFixed(1)}%` : "—";
+        const accentColor =
+          total === 0
+            ? "var(--text-muted)"
+            : pct >= 75
+            ? "var(--emerald)"
+            : "var(--tier-critical)";
+        const safety = calculateSafetyMetrics(attended, total, 75);
+        const standingText =
+          total === 0
+            ? "No sessions recorded yet"
+            : safety.status === "safe"
+            ? `Can miss ${safety.safeToMiss} ${safety.safeToMiss === 1 ? "class" : "classes"}`
+            : safety.status === "edge"
+            ? "On the 75% threshold"
+            : `Attend next ${safety.neededToRecover} ${safety.neededToRecover === 1 ? "class" : "classes"}`;
 
-          {selectedCourse.is_at_risk && (
-            <div className="alert alert-danger" style={{ marginBottom: 16, marginTop: 12 }}>
-              <TrendingDown size={16} style={{ flexShrink: 0 }} />
-              <span>Your attendance is below 75%. You may be at risk of academic action. Contact your instructor.</span>
-            </div>
-          )}
-
-          {/* Clean Safety Status Callout */}
-          <div style={{ marginTop: 14 }}>
-            <SafetyBadge attended={selectedCourse.attended_count} total={selectedCourse.total_sessions} />
-          </div>
-
-          <h3 style={{ fontSize: 15, fontWeight: 600, margin: "20px 0 12px", color: "var(--text-secondary)" }}>Session History</h3>
-
-          {detailLoading ? (
-            <div style={{ textAlign: "center", padding: "24px 0", color: "var(--text-muted)" }}>Loading session history…</div>
-          ) : courseDetail?.session_log?.length ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {courseDetail.session_log.map(s => (
-                <div key={s.session_id} style={{
-                  display: "flex", alignItems: "center", gap: 14,
-                  padding: "10px 16px", borderRadius: 10,
-                  background: s.present ? "rgba(79,142,247,0.06)" : "rgba(248,113,113,0.05)",
-                  border: `1px solid ${s.present ? "rgba(79,142,247,0.2)" : "rgba(248,113,113,0.15)"}`,
-                }}>
-                  <div style={{ width: 32, height: 32, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: s.present ? "rgba(79,142,247,0.15)" : "rgba(248,113,113,0.12)", flexShrink: 0 }}>
-                    {s.present ? <CheckCircle2 size={16} color="var(--emerald)" /> : <XCircle size={16} color="var(--danger)" />}
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 500, fontSize: 13 }}>Session {s.session_number ?? s.session_id}</div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 1 }}>
-                      <Clock size={10} style={{ display: "inline", marginRight: 4 }} />{s.date} at {s.time}
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {/* Bento Hero Summary Card */}
+            <div className="glass-a" style={{ borderRadius: 18, padding: "22px 24px", display: "flex", flexDirection: "column", gap: 18 }}>
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+                <div style={{ minWidth: 0, flex: "1 1 200px" }}>
+                  {selectedCourse.institution_name && (
+                    <div style={{ fontSize: 11.5, fontWeight: 500, color: "var(--text-muted)", marginBottom: 6 }}>
+                      {selectedCourse.institution_name}
                     </div>
-                  </div>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: s.present ? "var(--emerald)" : "var(--danger)" }}>
-                    {s.present ? "Present" : "Absent"}
-                  </span>
+                  )}
+                  <h2 style={{ margin: 0, fontSize: 21, fontWeight: 700, lineHeight: 1.25, letterSpacing: "-0.025em", color: "var(--text-primary)" }}>
+                    {selectedCourse.course_name}
+                  </h2>
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div style={{ textAlign: "center", padding: "24px 0", color: "var(--text-muted)" }}>No sessions have been conducted for this course yet.</div>
-          )}
+                <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                  <div style={{ fontSize: 34, fontWeight: 700, lineHeight: 1, letterSpacing: "-0.035em", color: accentColor }}>
+                    {displayPct}
+                  </div>
+                  <div style={{ fontSize: 12, fontWeight: 500, color: total > 0 && pct < 75 ? accentColor : "var(--text-muted)", marginTop: 6 }}>
+                    {standingText}
+                  </div>
+                </div>
+              </div>
 
-          <button onClick={() => { setActiveView("attendance"); setSelectedCourse(null); setCourseDetail(null); }}
-            className="btn-secondary" style={{ marginTop: 20, display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <ArrowLeft size={14} /> Back to Courses
-          </button>
-        </div>
-      )}
+              {/* Slim 4px Progress Bar */}
+              <div style={{ width: "100%", height: 4, borderRadius: 99, background: "rgba(148, 187, 255, 0.14)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    borderRadius: 99,
+                    background: accentColor,
+                    transform: `scaleX(${Math.max(0, Math.min(1, total > 0 ? pct / 100 : 0))})`,
+                    transformOrigin: "left center",
+                  }}
+                />
+              </div>
+
+              {/* 3-Column Hairline Metrics Strip */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, 1fr)",
+                  paddingTop: 14,
+                  borderTop: "1px solid var(--glass-inner)",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                <div style={{ paddingRight: 12 }}>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 500 }}>Attended</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: "var(--emerald)", marginTop: 2 }}>{attended}</div>
+                </div>
+                <div style={{ paddingInline: 12, borderLeft: "1px solid var(--glass-inner)" }}>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 500 }}>Missed</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: missed > 0 ? "var(--tier-critical)" : "var(--text-primary)", marginTop: 2 }}>{missed}</div>
+                </div>
+                <div style={{ paddingLeft: 12, borderLeft: "1px solid var(--glass-inner)" }}>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 500 }}>Total</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: "var(--text-primary)", marginTop: 2 }}>{total}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Session Overview Matrix */}
+            {!detailLoading && courseDetail?.session_log?.length > 0 && (
+              <AttendanceHeatmap sessionLog={courseDetail.session_log} />
+            )}
+
+            {/* Hairline Session Log Card */}
+            <div className="glass-b" style={{ borderRadius: 16, padding: "18px 20px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+                <h3 style={{ fontSize: 13.5, fontWeight: 600, margin: 0, color: "var(--text-primary)" }}>
+                  Session Log
+                </h3>
+                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>PKT</span>
+              </div>
+
+              {detailLoading ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {[1, 2, 3].map((i) => (
+                    <div key={i} className="skeleton-block" style={{ height: 54, borderRadius: 10 }} />
+                  ))}
+                </div>
+              ) : courseDetail?.session_log?.length ? (
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  {courseDetail.session_log.map((s, idx) => {
+                    const dt = formatSessionDateTime(s);
+                    return (
+                      <div
+                        key={s.session_id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 12,
+                          padding: "13px 2px",
+                          borderTop: idx > 0 ? "1px solid var(--glass-inner)" : "none",
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: "50%",
+                            background: s.present ? "var(--emerald)" : "var(--tier-critical)",
+                            flexShrink: 0,
+                          }}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text-primary)" }}>
+                            Session {s.session_number ?? s.session_id}
+                            {s.topic ? (
+                              <span style={{ fontWeight: 400, color: "var(--text-secondary)" }}> — {s.topic}</span>
+                            ) : null}
+                          </div>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 10,
+                              fontSize: 12,
+                              color: "var(--text-muted)",
+                              marginTop: 2,
+                              fontVariantNumeric: "tabular-nums",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <Calendar size={11} /> {dt.date}
+                            </span>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <Clock size={11} /> {dt.time}
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: 600,
+                            color: s.present ? "var(--emerald)" : "var(--tier-critical)",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {s.present ? "Present" : "Absent"}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ textAlign: "center", padding: "24px 0", color: "var(--text-muted)", fontSize: 13.5 }}>
+                  No sessions have been conducted for this course yet.
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Standalone Safety Calculator View ── */}
       {activeView === "calculator" && (
-        <div className="panel-pad" style={{ background: "var(--glass-b)", border: "1px solid var(--glass-border)", borderRadius: 16, backdropFilter: "blur(12px)" }}>
+        <div className="panel-pad glass-b" style={{ borderRadius: 16 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 20 }}>
             <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(79,142,247,0.15)", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <Shield size={22} color="var(--cyan)" />
@@ -528,6 +1372,7 @@ export default function StudentDashboard({ user, initialView = "grid" }) {
           )}
         </div>
       )}
+      </FadeSwitch>
     </div>
   );
 }

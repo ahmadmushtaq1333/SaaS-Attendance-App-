@@ -39,10 +39,11 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const { request } = e;
 
-  // Only handle same-origin GET requests; never intercept API calls
+  // Only handle same-origin GET requests; never intercept API calls or well-known verification manifests
   if (request.method !== "GET") return;
   if (!request.url.startsWith(self.location.origin)) return;
   if (request.url.includes("/api/")) return;
+  if (request.url.includes("/.well-known/")) return;
 
   // Network-first for HTML / SPA navigations so Vercel deployments always load fresh index.html
   const accept = request.headers.get("accept") || "";

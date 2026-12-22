@@ -1614,6 +1614,10 @@ details.acc-panel .acc-panel-body {
   from { opacity: 1; }
   to   { opacity: 0; }
 }
+@keyframes uiViewEnter {
+  from { opacity: 0; transform: translate3d(0, 20px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
 @keyframes uiBackdropIn {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -1663,8 +1667,58 @@ details.acc-panel .acc-panel-body {
   to   { opacity: 0; transform: translate3d(-10px, -50%, 0) scale(0.94); }
 }
 
-.ui-fade-in     { animation: uiFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-.ui-fade-out    { animation: uiFadeOut 135ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.ui-fade-in     { animation: uiFadeIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ui-fade-out    { animation: uiFadeOut 220ms cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+.ui-view-enter  {
+  animation: uiViewEnter 480ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Mobile compositor smoothness: avoid heavy multi-layer backdrop-blur repaints on phone GPUs */
+@media (max-width: 768px) {
+  .blob {
+    filter: none !important;
+    opacity: 0.22 !important;
+    animation: none !important;
+  }
+  .glass-a,
+  .glass-b,
+  .glass-c {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .glass-a {
+    background: rgba(13, 24, 49, 0.94);
+  }
+  .glass-b {
+    background: rgba(12, 22, 46, 0.90);
+  }
+  .glass-c {
+    background: rgba(19, 34, 66, 0.84);
+  }
+  :root.light-mode .glass-a {
+    background: rgba(255, 255, 255, 0.98) !important;
+  }
+  :root.light-mode .glass-b {
+    background: rgba(255, 255, 255, 0.96) !important;
+  }
+  :root.light-mode .glass-c {
+    background: rgba(248, 250, 255, 0.96) !important;
+  }
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .ui-fade-in,
+  .ui-fade-out,
+  .ui-view-enter,
+  .ui-modal-in,
+  .ui-modal-out,
+  .ui-drawer-in,
+  .ui-drawer-out {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 .ui-backdrop-in { animation: uiBackdropIn 240ms ease forwards; }
 .ui-backdrop-out{ animation: uiBackdropOut 185ms ease forwards; }
 .ui-modal-in    { animation: uiModalIn 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }

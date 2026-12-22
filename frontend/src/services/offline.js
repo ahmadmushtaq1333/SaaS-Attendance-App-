@@ -12,17 +12,19 @@ export async function saveScanOffline(token_uuid) {
   const timestamp = new Date().toISOString();
   const scan = { token_uuid, timestamp };
   
-  // Retrieve existing queued scans
+  // Retrieve existing queued scans and deduplicate by token_uuid
   const existingScans = (await localforage.getItem("pending_scans")) || [];
-  existingScans.push(scan);
-  await localforage.setItem("pending_scans", existingScans);
+  if (!existingScans.some((s) => s.token_uuid === token_uuid)) {
+    existingScans.push(scan);
+    await localforage.setItem("pending_scans", existingScans);
+  }
   return scan;
 }
 
 // Sync offline scans with server
 export async function syncOfflineScans() {
   const scans = await localforage.getItem("pending_scans");
-  if (!scans || scans.length === 0) return { success: 0, errors: [] };
+  if (!scans || scans.length === 0) return { success_count: 0, skipped_count: 0, errors: [] };
 
   try {
     const res = await API.post("/attendance/sync/", { records: scans });

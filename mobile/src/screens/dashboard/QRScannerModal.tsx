@@ -7,31 +7,99 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Animated,
-  Dimensions,
+  PanResponder,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { ScanLine, X, Camera, CameraOff } from 'lucide-react-native';
 import { useAppColors, Radius, FontSize } from '@/shared/constants/theme';
 
+export type ScannerStatusPhase = 'idle' | 'processing' | 'retrying' | 'error';
+
 interface QRScannerModalProps {
   visible: boolean;
   onClose: () => void;
   onScanned: (data: string) => void;
+  scanStatus?: ScannerStatusPhase;
+  scanMessage?: string | null;
+  retrySignal?: number;
 }
 
 const FRAME_SIZE = 220;
+const ZOOM_PRESETS: Array<{ label: string; value: number }> = [
+  { label: '1x', value: 0 },
+  { label: '2x', value: 0.35 },
+  { label: '3x', value: 0.65 },
+];
 
-export const QRScannerModal: React.FC<QRScannerModalProps> = ({ visible, onClose, onScanned }) => {
+export const QRScannerModal: React.FC<QRScannerModalProps> = ({
+  visible,
+  onClose,
+  onScanned,
+  scanStatus = 'idle',
+  scanMessage = null,
+  retrySignal = 0,
+}) => {
   const colors = useAppColors();
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const [isCameraMounted, setIsCameraMounted] = useState(false);
+  const [zoom, setZoom] = useState(0);
+  const zoomRef = useRef(0);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef(0);
   const scanlineAnim = useRef(new Animated.Value(0)).current;
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
 
   useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
+  // Re-arm scanner automatically whenever parent bumps retrySignal (Smart Auto-Retry)
+  useEffect(() => {
+    if (visible && retrySignal > 0) {
+      setScanned(false);
+    }
+  }, [retrySignal, visible]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length >= 2,
+      onMoveShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length >= 2,
+      onPanResponderGrant: (evt) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length >= 2) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          pinchStartDistRef.current = Math.hypot(dx, dy);
+          pinchStartZoomRef.current = zoomRef.current;
+        }
+      },
+      onPanResponderMove: (evt) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length >= 2 && pinchStartDistRef.current) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          const dist = Math.hypot(dx, dy);
+          const delta = (dist - pinchStartDistRef.current) / 360;
+          const next = Math.max(0, Math.min(0.85, pinchStartZoomRef.current + delta));
+          zoomRef.current = next;
+          setZoom(next);
+        }
+      },
+      onPanResponderRelease: () => {
+        pinchStartDistRef.current = null;
+      },
+      onPanResponderTerminate: () => {
+        pinchStartDistRef.current = null;
+      },
+    })
+  ).current;
+
+  useEffect(() => {
     if (visible) {
       setScanned(false);
+      setZoom(0);
+      zoomRef.current = 0;
       animRef.current = Animated.loop(
         Animated.sequence([
           Animated.timing(scanlineAnim, {
@@ -137,30 +205,95 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({ visible, onClose
                 </TouchableOpacity>
               </View>
             ) : (
-              <View style={styles.cameraWrapper}>
+              <View style={styles.cameraWrapper} {...panResponder.panHandlers}>
                 <CameraView
                   style={StyleSheet.absoluteFill}
                   facing="back"
-                  onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
+                  zoom={zoom}
+                  onBarcodeScanned={scanned || scanStatus === 'processing' ? undefined : handleBarCodeScanned}
                   barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
                 />
 
                 {/* Viewfinder Overlay with Animated Glowing Scanline */}
-                <View style={[StyleSheet.absoluteFill, styles.overlay]}>
-                  <View style={styles.overlayBand} />
-                  <View style={styles.overlayMiddle}>
+                <View style={[StyleSheet.absoluteFill, styles.overlay]} pointerEvents="box-none">
+                  <View style={[styles.overlayBand, styles.overlayTop]} pointerEvents="none">
+                    {scanMessage && (
+                      <View
+                        style={[
+                          styles.inlineStatusPill,
+                          {
+                            borderColor:
+                              scanStatus === 'retrying'
+                                ? 'rgba(251, 191, 36, 0.55)'
+                                : scanStatus === 'error'
+                                ? 'rgba(248, 113, 113, 0.55)'
+                                : 'rgba(79, 142, 247, 0.55)',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.inlineStatusText,
+                            {
+                              color:
+                                scanStatus === 'retrying'
+                                  ? '#fbbf24'
+                                  : scanStatus === 'error'
+                                  ? '#f87171'
+                                  : '#93c5fd',
+                            },
+                          ]}
+                        >
+                          {scanMessage}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  <View style={styles.overlayMiddle} pointerEvents="none">
                     <View style={styles.overlaySide} />
-                    <View style={[styles.frame, { borderColor: colors.emerald }]}>
-                      <View style={[styles.corner, styles.cornerTL, { borderColor: colors.emerald }]} />
-                      <View style={[styles.corner, styles.cornerTR, { borderColor: colors.emerald }]} />
-                      <View style={[styles.corner, styles.cornerBL, { borderColor: colors.emerald }]} />
-                      <View style={[styles.corner, styles.cornerBR, { borderColor: colors.emerald }]} />
+                    <View
+                      style={[
+                        styles.frame,
+                        {
+                          borderColor:
+                            scanStatus === 'retrying' ? colors.warning : colors.emerald,
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.corner,
+                          styles.cornerTL,
+                          { borderColor: scanStatus === 'retrying' ? colors.warning : colors.emerald },
+                        ]}
+                      />
+                      <View
+                        style={[
+                          styles.corner,
+                          styles.cornerTR,
+                          { borderColor: scanStatus === 'retrying' ? colors.warning : colors.emerald },
+                        ]}
+                      />
+                      <View
+                        style={[
+                          styles.corner,
+                          styles.cornerBL,
+                          { borderColor: scanStatus === 'retrying' ? colors.warning : colors.emerald },
+                        ]}
+                      />
+                      <View
+                        style={[
+                          styles.corner,
+                          styles.cornerBR,
+                          { borderColor: scanStatus === 'retrying' ? colors.warning : colors.emerald },
+                        ]}
+                      />
                       <Animated.View
                         style={[
                           styles.scanLine,
                           {
-                            backgroundColor: colors.emerald,
-                            shadowColor: colors.emerald,
+                            backgroundColor: scanStatus === 'retrying' ? colors.warning : colors.emerald,
+                            shadowColor: scanStatus === 'retrying' ? colors.warning : colors.emerald,
                             transform: [{ translateY: scanlineAnim }],
                           },
                         ]}
@@ -168,7 +301,38 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({ visible, onClose
                     </View>
                     <View style={styles.overlaySide} />
                   </View>
-                  <View style={[styles.overlayBand, styles.overlayBottom]}>
+                  <View style={[styles.overlayBand, styles.overlayBottom]} pointerEvents="box-none">
+                    {/* Back-Row Quick Zoom Pills (1x / 2x / 3x — no hint text) */}
+                    <View style={styles.zoomBar}>
+                      {ZOOM_PRESETS.map((preset) => {
+                        const isActive = Math.abs(zoom - preset.value) < 0.14;
+                        return (
+                          <TouchableOpacity
+                            key={preset.label}
+                            activeOpacity={0.8}
+                            onPress={() => {
+                              zoomRef.current = preset.value;
+                              setZoom(preset.value);
+                            }}
+                            style={[
+                              styles.zoomPill,
+                              isActive && { backgroundColor: colors.emerald },
+                            ]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Zoom ${preset.label}`}
+                          >
+                            <Text
+                              style={[
+                                styles.zoomPillText,
+                                { color: isActive ? '#07111F' : 'rgba(255,255,255,0.9)' },
+                              ]}
+                            >
+                              {preset.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                     <Text style={styles.scanLabel}>Align QR code within the frame</Text>
                   </View>
                 </View>
@@ -321,6 +485,44 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingBottom: 20,
+    gap: 12,
+  },
+  overlayTop: {
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    paddingBottom: 18,
+    paddingHorizontal: 20,
+  },
+  inlineStatusPill: {
+    backgroundColor: 'rgba(7, 17, 31, 0.86)',
+    borderWidth: 1,
+    borderRadius: 99,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  inlineStatusText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  zoomBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    padding: 4,
+    borderRadius: 99,
+    backgroundColor: 'rgba(7, 17, 31, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+  },
+  zoomPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 99,
+  },
+  zoomPillText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   scanLabel: {
     color: 'rgba(255, 255, 255, 0.75)',

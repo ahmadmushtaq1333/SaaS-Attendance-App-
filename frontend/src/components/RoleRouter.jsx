@@ -1,10 +1,10 @@
 import { lazy, Suspense } from "react";
 import { SkeletonPage } from "./ui/Skeleton";
-import { FadeSwitch } from "./ui/AnimatedPresence";
 
 const AdminDashboard = lazy(() => import("../pages/AdminDashboard"));
 const Scanner = lazy(() => import("../pages/Scanner"));
 const TeacherConsole = lazy(() => import("../pages/teacher/TeacherConsole"));
+const NativeScanOverlay = lazy(() => import("../pages/NativeScanOverlay"));
 
 export default function RoleRouter({
   user,
@@ -20,7 +20,26 @@ export default function RoleRouter({
   lightMode,
   setLightMode,
   notificationsProps,
+  pendingNativeScan = null,
+  onClearNativeScan,
+  onOpenScannerAfterNative,
+  studentLaunchState = null,
+  onConsumeStudentLaunch,
 }) {
+  if (pendingNativeScan?.tokenUuid) {
+    return (
+      <Suspense fallback={<SkeletonPage />}>
+        <NativeScanOverlay
+          tokenUuid={pendingNativeScan.tokenUuid}
+          user={user}
+          fromLogin={Boolean(pendingNativeScan.fromLogin)}
+          onDone={onClearNativeScan}
+          onOpenScanner={onOpenScannerAfterNative}
+        />
+      </Suspense>
+    );
+  }
+
   if (user.role === "admin" || user.is_staff) {
     return (
       <Suspense fallback={<div style={{ padding: 32 }}><SkeletonPage /></div>}>
@@ -54,14 +73,19 @@ export default function RoleRouter({
 
   let content = null;
   if (user.role === "student") {
-    content = <Scanner user={user} />;
+    content = (
+      <Scanner
+        user={user}
+        initialView={studentLaunchState?.view || undefined}
+        initialStatusMsg={studentLaunchState?.statusMsg || null}
+        onConsumeLaunchState={onConsumeStudentLaunch}
+      />
+    );
   }
 
   return (
     <Suspense fallback={<SkeletonPage />}>
-      <FadeSwitch activeKey={currentView} fadeOutDuration={135}>
-        {content}
-      </FadeSwitch>
+      {content}
     </Suspense>
   );
 }

@@ -135,6 +135,7 @@ export function useTeacherSession() {
 
   const {
     tokenUuid,
+    scanUrl,
     qrCode,
     timeLeft: qrTimeLeft,
     loading: qrLoading,
@@ -447,6 +448,7 @@ export function useTeacherSession() {
     rotationInterval,
     setRotationInterval,
     tokenUuid,
+    scanUrl,
     qrCode,
     qrTimeLeft,
     qrLoading,

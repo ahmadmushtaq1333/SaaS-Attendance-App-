@@ -9,8 +9,9 @@ import {
   TouchableOpacity,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Activity, Sun, Moon } from 'lucide-react-native';
+import { Activity, Sun, Moon, ScanLine } from 'lucide-react-native';
 import { LoginForm } from '@/features/auth-by-email';
+import { usePendingScanStore } from '@/entities/session/model/pendingScanStore';
 import { useThemeStore, useAppColors, Radius } from '@/shared/constants/theme';
 import { AppBackground } from '@/shared/ui';
 import { Quorum3DIntro } from '@/widgets/intro';
@@ -27,7 +28,8 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
   const { isLightMode, toggleTheme } = useThemeStore();
   const colors = useAppColors();
   const insets = useSafeAreaInsets();
-  const [showIntro, setShowIntro] = useState(!hasPlayedIntroThisSession);
+  const pendingScan = usePendingScanStore((s) => s.pendingScan);
+  const [showIntro, setShowIntro] = useState(!hasPlayedIntroThisSession && !pendingScan);
 
   // If the intro has already played during this session, ensure the splash is hidden immediately
   React.useEffect(() => {
@@ -105,6 +107,29 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
                   Sign in to your institute portal
                 </Text>
               </View>
+
+              {/* Native camera QR check-in banner */}
+              {pendingScan && (
+                <View
+                  style={[
+                    styles.scanBanner,
+                    {
+                      backgroundColor: 'rgba(79, 142, 247, 0.12)',
+                      borderColor: 'rgba(79, 142, 247, 0.30)',
+                    },
+                  ]}
+                >
+                  <View style={styles.scanBannerHeader}>
+                    <ScanLine size={15} color={colors.emerald} />
+                    <Text style={[styles.scanBannerTitle, { color: colors.emerald }]}>
+                      Sign in to mark your attendance
+                    </Text>
+                  </View>
+                  <Text style={[styles.scanBannerSub, { color: colors.textSecondary }]}>
+                    We&apos;ll check you in right after sign-in — or open the live scanner if the code rotated.
+                  </Text>
+                </View>
+              )}
 
               {/* Login Form */}
               <LoginForm
@@ -187,5 +212,25 @@ const styles = StyleSheet.create({
   },
   brandSubtitle: {
     fontSize: 13,
+  },
+  scanBanner: {
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    padding: 12,
+    marginBottom: 16,
+    gap: 4,
+  },
+  scanBannerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  scanBannerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  scanBannerSub: {
+    fontSize: 12,
+    lineHeight: 17,
   },
 });

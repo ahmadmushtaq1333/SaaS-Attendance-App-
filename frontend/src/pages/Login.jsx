@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef } from "react";
 import API, { setAuthTokens, clearAuthTokens } from "../services/api";
-import { Lock, Mail, Eye, EyeOff, Activity, Shield, ArrowRight, Sun, Moon, Fingerprint, Sparkles } from "lucide-react";
+import { Lock, Mail, Eye, EyeOff, Activity, Shield, ArrowRight, Sun, Moon, Fingerprint, Sparkles, ScanLine } from "lucide-react";
 import EmailVerification from "./EmailVerification";
 import ForgotPassword from "./ForgotPassword";
 import DeviceRebind from "./DeviceRebind";
 import { WebAuthnClient } from "../utils/webauthn";
 
-export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
+export default function Login({ onLoginSuccess, lightMode, setLightMode, pendingScanToken = null }) {
+  const isMobileBrowser =
+    typeof navigator !== "undefined" && /android|iphone|ipad|ipod/i.test(navigator.userAgent || "");
   const [viewState, setViewState] = useState("login"); // login, verify, forgot_password, rebind, webauthn_register, webauthn_verify
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -398,6 +400,43 @@ export default function Login({ onLoginSuccess, lightMode, setLightMode }) {
               </p>
             </div>
           </div>
+
+          {/* Native camera QR check-in notice */}
+          {pendingScanToken && (
+            <div style={{
+              padding: "12px 14px",
+              borderRadius: 12,
+              background: "rgba(79, 142, 247, 0.12)",
+              border: "1px solid rgba(79, 142, 247, 0.30)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              fontSize: 12.5,
+              color: "var(--text-primary)",
+              lineHeight: 1.4,
+            }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--emerald)" }}>
+                <ScanLine size={15} /> Sign in to mark your attendance
+              </div>
+              <div style={{ color: "var(--text-secondary)" }}>
+                We&apos;ll check you in right after sign-in — or open the live scanner instantly if the code rotated.
+              </div>
+              {isMobileBrowser && (
+                <a
+                  href={`quorum://scan?t=${encodeURIComponent(pendingScanToken)}`}
+                  style={{
+                    color: "var(--cyan)",
+                    fontWeight: 600,
+                    textDecoration: "underline",
+                    fontSize: 12,
+                    alignSelf: "flex-start",
+                  }}
+                >
+                  Have the Quorum app? Open in App
+                </a>
+              )}
+            </div>
+          )}
 
           {/* Error message */}
           {error && (

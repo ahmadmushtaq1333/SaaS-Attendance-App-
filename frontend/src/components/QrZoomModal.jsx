@@ -216,7 +216,7 @@ export default function QrZoomModal({
             </div>
 
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>
-              Press ESC or click outside to exit projector mode.
+              Scan with Quorum or your phone&apos;s camera · Press ESC to exit.
             </p>
           </div>
         </div>

@@ -949,7 +949,7 @@ class StudentCourseDetailView(APIView):
         sessions = list(
             AttendanceSession.objects.filter(course=course)
             .order_by("start_time", "id")
-            .only("id", "start_time")
+            .only("id", "start_time", "topic")
         )
 
         attended_session_ids = set(
@@ -961,11 +961,14 @@ class StudentCourseDetailView(APIView):
 
         session_log = []
         for i, s in enumerate(sessions):
+            local_start = timezone.localtime(s.start_time)
             session_log.append({
                 "session_id": s.id,
                 "session_number": i + 1,
-                "date": s.start_time.strftime("%Y-%m-%d"),
-                "time": s.start_time.strftime("%H:%M"),
+                "date": local_start.strftime("%d %b %Y"),
+                "time": local_start.strftime("%I:%M %p").lstrip("0"),
+                "start_time": s.start_time.isoformat(),
+                "topic": s.topic or "",
                 "present": s.id in attended_session_ids,
             })
 

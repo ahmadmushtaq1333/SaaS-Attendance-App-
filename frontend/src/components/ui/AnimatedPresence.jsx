@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 /**
  * Keeps children mounted long enough to play a smooth exit fade-out animation
@@ -51,53 +51,26 @@ export default function AnimatedPresence({
 }
 
 /**
- * Smoothly fades out the previous view (freezing its last rendered frame in a ref
- * with zero extra state re-renders) before fading in the next view whenever `activeKey` changes.
+ * Single-layer synchronous view transition keyed directly on `activeKey`.
+ * Animates on the exact same paint as the new view — zero 1-frame flash,
+ * zero overlapping glass-card ghosting, and zero height/scrollbar jump.
  */
 export function FadeSwitch({
   activeKey,
-  fadeOutDuration = 135,
   className = "",
   style,
   children,
 }) {
-  const [displayKey, setDisplayKey] = useState(activeKey);
-  const [isEntering, setIsEntering] = useState(false);
-  const lastLiveNodeRef = useRef(children);
-
-  const isTransitioningOut = activeKey !== displayKey;
-
-  if (!isTransitioningOut) {
-    lastLiveNodeRef.current = children;
-  }
-
-  useEffect(() => {
-    if (!isTransitioningOut) return;
-    const timer = setTimeout(() => {
-      setDisplayKey(activeKey);
-      setIsEntering(true);
-    }, fadeOutDuration);
-    return () => clearTimeout(timer);
-  }, [activeKey, isTransitioningOut, fadeOutDuration]);
-
-  useEffect(() => {
-    if (!isEntering) return;
-    const done = setTimeout(() => setIsEntering(false), 230);
-    return () => clearTimeout(done);
-  }, [isEntering, displayKey]);
-
-  const phaseClass = isTransitioningOut ? "ui-fade-out" : isEntering ? "ui-fade-in" : "";
-
   return (
     <div
-      key={displayKey}
-      className={`${phaseClass} ${className}`.trim()}
+      key={activeKey}
+      className={`ui-view-enter ${className}`.trim()}
       style={{
-        ...(isTransitioningOut ? { pointerEvents: "none" } : null),
+        width: "100%",
         ...style,
       }}
     >
-      {isTransitioningOut ? lastLiveNodeRef.current : children}
+      {children}
     </div>
   );
 }

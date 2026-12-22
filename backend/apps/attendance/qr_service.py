@@ -2,7 +2,10 @@ import base64
 from datetime import datetime, timedelta
 import io
 import logging
+from urllib.parse import parse_qs, urlparse
+import uuid
 import qrcode
+from django.conf import settings
 from django.utils import timezone
 
 from shared.cache_utils import (
@@ -16,9 +19,9 @@ from .models import QRToken
 
 logger = logging.getLogger(__name__)
 
-# Must stay >= QR_GRACE_SECONDS in views_marking.py so forced rotations
-# immediately invalidate photographed QR codes.
-FORCE_EXPIRE_OFFSET_SECONDS = 10
+# Must stay > max(QR_GRACE_SECONDS, NATIVE_CAMERA_GRACE_SECONDS) in views_marking.py
+# so forced rotations, pauses, stops, and deletes immediately invalidate photographed QR codes.
+FORCE_EXPIRE_OFFSET_SECONDS = 15
 
 # Safe retention buffer for offline SyncAttendanceView before pruning old QRToken rows
 QR_PRUNE_RETENTION_HOURS = 48
@@ -38,12 +41,91 @@ def _session_state_key(session_id: int) -> str:
     return f"qr:session_state:{session_id}"
 
 
+def get_public_web_origin() -> str:
+    """
+    Resolves the public HTTPS origin used in universal QR scan links.
+    Priority: PUBLIC_WEB_URL -> EXPECTED_ORIGIN (if non-placeholder) -> https://{VERCEL_DOMAIN}.
+    Returns "" when no public web origin is configured (falls back to raw UUID).
+    """
+    public_url = str(getattr(settings, "PUBLIC_WEB_URL", "") or "").strip().rstrip("/")
+    if public_url.startswith(("http://", "https://")) and "yourdomain.com" not in public_url.lower():
+        return public_url
+
+    expected_origin = str(getattr(settings, "EXPECTED_ORIGIN", "") or "").strip().rstrip("/")
+    if expected_origin.startswith(("http://", "https://")) and "yourdomain.com" not in expected_origin.lower():
+        return expected_origin
+
+    vercel_domain = str(getattr(settings, "VERCEL_DOMAIN", "") or "").strip().strip("/")
+    if vercel_domain and "yourdomain.com" not in vercel_domain.lower():
+        if vercel_domain.startswith(("http://", "https://")):
+            return vercel_domain.rstrip("/")
+        return f"https://{vercel_domain}"
+
+    return ""
+
+
+def build_qr_scan_url(token_uuid: str) -> str:
+    """
+    Builds the universal web URL encoded inside rotating QR codes so built-in
+    phone cameras open Quorum (Web or Mobile App Link) directly.
+    Falls back to the bare UUID string when no public origin is configured.
+    """
+    token_str = str(token_uuid or "").strip()
+    if not token_str:
+        return ""
+    origin = get_public_web_origin()
+    if not origin:
+        return token_str
+    return f"{origin}/scan?t={token_str}"
+
+
+def extract_token_uuid(raw_value) -> str | None:
+    """
+    Extracts and normalizes a QR token UUID from either:
+      - a bare UUID string
+      - a universal link URL (e.g. https://app.example.com/scan?t=<uuid>)
+      - a custom scheme deep link (e.g. quorum://scan?t=<uuid>)
+      - a query-bearing string containing ?t=<uuid> or ?token=<uuid>
+    Returns the canonical lowercase UUID string or None if invalid.
+    """
+    if raw_value is None:
+        return None
+    text = str(raw_value).strip()
+    if not text:
+        return None
+
+    # Fast path: raw UUID string
+    try:
+        return str(uuid.UUID(text))
+    except (ValueError, AttributeError, TypeError):
+        pass
+
+    # URL / deep-link path: inspect ?t= or ?token= query params
+    try:
+        parsed = urlparse(text)
+        query = parse_qs(parsed.query)
+        for param in ("t", "token", "token_uuid"):
+            candidates = query.get(param)
+            if candidates:
+                candidate = candidates[0].strip()
+                try:
+                    return str(uuid.UUID(candidate))
+                except (ValueError, AttributeError, TypeError):
+                    return None
+    except Exception:
+        return None
+
+    return None
+
+
 def cache_session_state(session) -> dict:
     """Caches mutable session security flags under a dedicated key for 0-ms pause/stop enforcement."""
     course = getattr(session, "course", None)
     state = {
         "session_id": session.id,
         "course_id": session.course_id,
+        "course_name": getattr(course, "name", "") if course is not None else "",
+        "topic": str(getattr(session, "topic", "") or ""),
         "institution_id": getattr(course, "institution_id", None) if course is not None else None,
         "expiry_ts": session.expiry_time.timestamp() if session.expiry_time else 0.0,
         "is_paused": bool(getattr(session, "is_paused", False)),
@@ -165,10 +247,11 @@ def get_or_create_active_token(session, interval=10, force=False):
     return token
 
 
-def generate_qr_data_uri(token_uuid: str) -> str:
-    """Generates a base64-encoded PNG QR code data URI for the given token UUID."""
-    qr = qrcode.QRCode(version=1, box_size=10, border=5)
-    qr.add_data(str(token_uuid))
+def generate_qr_data_uri(token_uuid: str, scan_url: str | None = None) -> str:
+    """Generates a base64-encoded PNG QR code data URI encoding the universal scan URL (or UUID)."""
+    payload = scan_url or build_qr_scan_url(token_uuid) or str(token_uuid)
+    qr = qrcode.QRCode(version=1, box_size=10, border=4)
+    qr.add_data(payload)
     qr.make(fit=True)
 
     img = qr.make_image(fill_color="black", back_color="white")

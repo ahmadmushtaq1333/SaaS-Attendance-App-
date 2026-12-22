@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, Sun, Moon, Shield, Building2, Mail, User as UserIcon, LogOut, Fingerprint, BellRing, Send } from "lucide-react";
+import { X, Sun, Moon, Shield, Building2, Mail, User as UserIcon, LogOut, Fingerprint, BellRing, Send, ScanLine } from "lucide-react";
 import AnimatedPresence from "./ui/AnimatedPresence";
 import API from "../services/api";
 import { useToast } from "./ui/ToastProvider";
+import { readInstantScanPref, writeInstantScanPref } from "../utils/qrToken";
 
 export default function SettingsDrawer({
   open,
@@ -17,6 +18,14 @@ export default function SettingsDrawer({
   const [digestEnabled, setDigestEnabled] = useState(true);
   const [digestLoading, setDigestLoading] = useState(false);
   const [sendingDigest, setSendingDigest] = useState(false);
+  const [instantScanEnabled, setInstantScanEnabled] = useState(() => readInstantScanPref());
+
+  const toggleInstantScan = () => {
+    const next = !instantScanEnabled;
+    setInstantScanEnabled(next);
+    writeInstantScanPref(next);
+    toast.success(next ? "Quorum will open straight to the QR scanner." : "Quorum will open to your dashboard overview.");
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -245,27 +254,64 @@ export default function SettingsDrawer({
           )}
 
           {user?.role === "student" && (
-            <div
-              style={{
-                background: "var(--glass-a)",
-                border: "1px solid var(--glass-border)",
-                borderRadius: 14,
-                padding: 16,
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Fingerprint size={16} color="var(--emerald)" />
-                <span style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
-                  Passkey Access
-                </span>
+            <>
+              <div
+                style={{
+                  background: "var(--glass-a)",
+                  border: "1px solid var(--glass-border)",
+                  borderRadius: 14,
+                  padding: 16,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <ScanLine size={16} color="var(--emerald)" />
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
+                      Open straight to camera
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                      Launch QR scanner immediately on open
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={instantScanEnabled}
+                  onClick={toggleInstantScan}
+                  className={instantScanEnabled ? "btn-primary" : "btn-secondary"}
+                  style={{ padding: "6px 12px", fontSize: 12, flexShrink: 0 }}
+                >
+                  {instantScanEnabled ? "On" : "Off"}
+                </button>
               </div>
-              <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                Linked biometric passkeys: {passkeysCount}.
-              </p>
-            </div>
+
+              <div
+                style={{
+                  background: "var(--glass-a)",
+                  border: "1px solid var(--glass-border)",
+                  borderRadius: 14,
+                  padding: 16,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Fingerprint size={16} color="var(--emerald)" />
+                  <span style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
+                    Passkey Access
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+                  Linked biometric passkeys: {passkeysCount}.
+                </p>
+              </div>
+            </>
           )}
 
           <div style={{ marginTop: "auto", paddingTop: 12, borderTop: "1px solid var(--glass-border)" }}>

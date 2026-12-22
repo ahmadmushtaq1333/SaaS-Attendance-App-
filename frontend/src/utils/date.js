@@ -31,6 +31,54 @@ export const formatLocalDate = (dateString, showTime = true) => {
   return date.toLocaleString(undefined, options);
 };
 
+const PKT_TIMEZONE = "Asia/Karachi";
+
+/**
+ * Formats an ISO UTC date string into 12-hour Pakistan Standard Time (e.g. "22 Dec 2026").
+ */
+export const formatPakistanDate = (dateString) => {
+  if (!dateString) return "";
+  const date = parseUTCDate(dateString);
+  return date.toLocaleDateString("en-GB", {
+    timeZone: PKT_TIMEZONE,
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+};
+
+/**
+ * Formats an ISO UTC date string into 12-hour Pakistan Standard Time (e.g. "9:34 PM").
+ */
+export const formatPakistanTime = (dateString) => {
+  if (!dateString) return "";
+  const date = parseUTCDate(dateString);
+  return date
+    .toLocaleTimeString("en-US", {
+      timeZone: PKT_TIMEZONE,
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    })
+    .toUpperCase();
+};
+
+/**
+ * Formats a session log item into display-ready Pakistan 12-hour date & time strings.
+ */
+export const formatSessionDateTime = (session) => {
+  if (session?.start_time) {
+    return {
+      date: formatPakistanDate(session.start_time),
+      time: formatPakistanTime(session.start_time),
+    };
+  }
+  return {
+    date: session?.date || "",
+    time: session?.time || "",
+  };
+};
+
 /**
  * Returns a Date object properly parsed as UTC, even if the backend omitted the 'Z'
  */

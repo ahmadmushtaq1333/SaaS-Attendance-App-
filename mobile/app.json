@@ -24,7 +24,21 @@
       },
       "predictiveBackGestureEnabled": false,
       "usesCleartextTraffic": false,
-      "package": "com.quorum.attendance"
+      "package": "com.quorum.attendance",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "quorum-attendance.vercel.app",
+              "pathPrefix": "/scan"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"

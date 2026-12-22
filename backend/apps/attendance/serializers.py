@@ -11,6 +11,7 @@ class CourseSerializer(serializers.ModelSerializer):
 
 class AttendanceSessionSerializer(serializers.ModelSerializer):
     token_uuid = serializers.SerializerMethodField()
+    scan_url = serializers.SerializerMethodField()
     qr_code = serializers.SerializerMethodField()
     session_number = serializers.SerializerMethodField()
     course_name = serializers.CharField(source="course.name", read_only=True)
@@ -21,12 +22,12 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
         model = AttendanceSession
         fields = (
             "id", "course", "course_name", "session_number", "topic", "is_paused",
-            "start_time", "expiry_time", "token_uuid", "qr_code",
+            "start_time", "expiry_time", "token_uuid", "scan_url", "qr_code",
             "is_replicated", "replicated_from", "present_count", "is_active",
         )
         read_only_fields = (
             "id", "course_name", "session_number", "start_time", "expiry_time",
-            "token_uuid", "qr_code", "is_replicated", "replicated_from", "present_count", "is_active",
+            "token_uuid", "scan_url", "qr_code", "is_replicated", "replicated_from", "present_count", "is_active",
         )
 
     def get_is_active(self, obj):
@@ -50,6 +51,13 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
     def get_token_uuid(self, obj):
         token = self._resolve_active_token(obj)
         return str(token.token_uuid) if token else None
+
+    def get_scan_url(self, obj):
+        token = self._resolve_active_token(obj)
+        if not token:
+            return None
+        from .qr_service import build_qr_scan_url
+        return build_qr_scan_url(str(token.token_uuid))
 
     def get_session_number(self, obj):
         if hasattr(obj, "session_number"):
@@ -80,6 +88,7 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
     """Lightweight session serializer for history/list views (no PNG QR rendering)."""
 
     token_uuid = serializers.SerializerMethodField()
+    scan_url = serializers.SerializerMethodField()
     qr_code = serializers.SerializerMethodField()
     session_number = serializers.SerializerMethodField()
     course_name = serializers.CharField(source="course.name", read_only=True)
@@ -91,7 +100,7 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
         model = AttendanceSession
         fields = (
             "id", "course", "course_name", "session_number", "topic", "is_paused",
-            "start_time", "expiry_time", "token_uuid", "qr_code",
+            "start_time", "expiry_time", "token_uuid", "scan_url", "qr_code",
             "is_replicated", "replicated_from",
             "present_count", "enrolled_count", "is_active",
         )
@@ -117,6 +126,13 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
     def get_token_uuid(self, obj):
         token = self._resolve_active_token(obj)
         return str(token.token_uuid) if token else None
+
+    def get_scan_url(self, obj):
+        token = self._resolve_active_token(obj)
+        if not token:
+            return None
+        from .qr_service import build_qr_scan_url
+        return build_qr_scan_url(str(token.token_uuid))
 
     def get_qr_code(self, obj):
         # Omit server-side PNG rendering in list payloads; clients render QR from token_uuid.

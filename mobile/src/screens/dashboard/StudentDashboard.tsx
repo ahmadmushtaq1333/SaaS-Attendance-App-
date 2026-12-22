@@ -9,7 +9,11 @@ import {
   RefreshControl,
   BackHandler,
   FlatList,
+  Animated,
+  Easing,
+  Switch,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Home,
@@ -33,7 +37,10 @@ import {
 } from 'lucide-react-native';
 import { useAuthStore } from '@/entities/user';
 import { studentApi, StudentCourse, CourseDetail } from '@/entities/session/api/student-api';
-import { QRScannerModal } from './QRScannerModal';
+import { usePendingScanStore } from '@/entities/session/model/pendingScanStore';
+import { extractTokenUuid } from '@/shared/lib/qrToken';
+import { StudentAttendanceHeatmap } from '@/features/session-analytics/ui';
+import { QRScannerModal, ScannerStatusPhase } from './QRScannerModal';
 import NetInfo from '@react-native-community/netinfo';
 import { offlineSync } from '@/shared/offline/offlineSync';
 import { AttendanceSafetyCalculator, SafetyBadge } from '@/features/calculate-safety';
@@ -49,51 +56,89 @@ interface CourseRowProps {
 }
 
 const CourseRow = React.memo<CourseRowProps>(({ course, onPress, colors }) => {
-  const pct = course.attendance_percentage;
-  const pctCol = pct >= 75 ? colors.emerald : pct >= 50 ? colors.warning : colors.danger;
+  const isLightMode = useThemeStore((st) => st.isLightMode);
+  const total = course.total_sessions || 0;
+  const attended = course.attended_count || 0;
+  const pct = total > 0 ? Number(course.attendance_percentage) : 0;
+  const displayPct = total > 0 ? `${pct % 1 === 0 ? pct : pct.toFixed(1)}%` : '—';
+  const accentCol =
+    total === 0
+      ? colors.textMuted
+      : pct >= 75
+      ? colors.emerald
+      : isLightMode ? '#B91C1C' : '#FCA5A5';
+  const sessionWord = total === 1 ? 'session' : 'sessions';
+  const canMiss = total > 0 && pct >= 75 ? Math.max(0, Math.floor(attended / 0.75 - total)) : 0;
+  const needed = total > 0 && pct < 75 ? Math.max(1, Math.ceil((0.75 * total - attended) / 0.25)) : 0;
+  const statusCopy =
+    total === 0
+      ? 'No sessions yet'
+      : pct >= 75
+      ? `${attended} / ${total} ${sessionWord} · ${canMiss > 0 ? `Can miss ${canMiss}` : 'On track'}`
+      : `Attend next ${needed} ${needed === 1 ? 'class' : 'classes'} · ${attended} / ${total} ${sessionWord}`;
+  const barTrack = isLightMode ? 'rgba(15, 23, 42, 0.08)' : 'rgba(148, 187, 255, 0.14)';
 
   return (
     <TouchableOpacity
-      style={[
-        styles.courseRow,
-        {
-          backgroundColor: colors.glassC,
-          borderColor: course.is_at_risk ? 'rgba(248,113,113,0.3)' : colors.glassBorder,
-        },
-      ]}
+      style={{
+        backgroundColor: colors.cardBg,
+        borderColor: colors.glassBorder,
+        borderWidth: 1,
+        borderRadius: 16,
+        padding: 18,
+        gap: 12,
+      }}
       onPress={() => onPress(course)}
-      activeOpacity={0.75}
+      activeOpacity={0.78}
     >
-      <View
-        style={[
-          styles.courseIconBox,
-          { backgroundColor: `${pctCol}18` },
-        ]}
-      >
-        <BookOpen size={20} color={pctCol} />
-      </View>
-      <View style={{ flex: 1, marginLeft: 12 }}>
-        <Text style={[styles.courseName, { color: colors.textPrimary }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <Text
+          style={{
+            flex: 1,
+            fontSize: 15.5,
+            fontWeight: '600',
+            lineHeight: 21,
+            color: colors.textPrimary,
+          }}
+        >
           {course.course_name}
         </Text>
-        <Text style={[styles.courseInst, { color: colors.textMuted }]}>
-          {course.institution_name || '—'}
-        </Text>
-        <Text style={[styles.courseSessions, { color: colors.textSecondary }]}>
-          {course.attended_count}/{course.total_sessions} sessions
+        <Text
+          style={{
+            fontSize: 24,
+            fontWeight: '700',
+            color: accentCol,
+            fontVariant: ['tabular-nums'],
+          }}
+        >
+          {displayPct}
         </Text>
       </View>
-      <View style={{ alignItems: 'flex-end', gap: 4 }}>
-        <Text style={[styles.coursePct, { color: pctCol }]}>
-          {course.attendance_percentage}%
-        </Text>
-        {course.is_at_risk && (
-          <Text style={[styles.atRiskLabel, { color: colors.danger }]}>
-            At Risk
-          </Text>
-        )}
+
+      <View style={{ height: 4, borderRadius: 99, backgroundColor: barTrack, overflow: 'hidden' }}>
+        <View
+          style={{
+            width: `${Math.max(0, Math.min(100, total > 0 ? pct : 0))}%`,
+            height: '100%',
+            borderRadius: 99,
+            backgroundColor: accentCol,
+          }}
+        />
       </View>
-      <ChevronRight size={18} color={colors.textMuted} />
+
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <Text
+          style={{
+            flex: 1,
+            fontSize: 12.5,
+            color: total > 0 && pct < 75 ? accentCol : colors.textMuted,
+            fontVariant: ['tabular-nums'],
+          }}
+        >
+          {statusCopy}
+        </Text>
+        <ChevronRight size={15} color={colors.textMuted} />
+      </View>
     </TouchableOpacity>
   );
 });
@@ -101,18 +146,26 @@ const CourseRow = React.memo<CourseRowProps>(({ course, onPress, colors }) => {
 CourseRow.displayName = 'CourseRow';
 
 interface SessionLogRowProps {
-  session: { session_id: number; session_number?: number; date: string; time: string; present: boolean };
+  session: { session_id: number; session_number?: number; date: string; time: string; start_time?: string; topic?: string; present: boolean };
   colors: ReturnType<typeof useAppColors>;
 }
 
 const SessionLogRow = React.memo<SessionLogRowProps>(({ session: s, colors }) => {
+  const isLightMode = useThemeStore((st) => st.isLightMode);
+  const safeColor = colors.emerald;
+  const safeBg = isLightMode ? 'rgba(37, 99, 235, 0.10)' : 'rgba(79, 142, 247, 0.14)';
+  const safeBorder = isLightMode ? 'rgba(37, 99, 235, 0.28)' : 'rgba(79, 142, 247, 0.34)';
+  const criticalColor = isLightMode ? '#B91C1C' : '#FCA5A5';
+  const criticalBg = isLightMode ? 'rgba(220, 38, 38, 0.08)' : 'rgba(239, 68, 68, 0.14)';
+  const criticalBorder = isLightMode ? 'rgba(220, 38, 38, 0.24)' : 'rgba(248, 113, 113, 0.34)';
+
   return (
     <View
       style={[
         styles.sessionRow,
         {
-          backgroundColor: s.present ? 'rgba(79, 142, 247, 0.06)' : 'rgba(248, 113, 113, 0.05)',
-          borderColor: s.present ? 'rgba(79, 142, 247, 0.20)' : 'rgba(248, 113, 113, 0.15)',
+          backgroundColor: colors.glassC,
+          borderColor: colors.glassBorder,
         },
       ]}
     >
@@ -120,31 +173,34 @@ const SessionLogRow = React.memo<SessionLogRowProps>(({ session: s, colors }) =>
         style={[
           styles.sessionIconBox,
           {
-            backgroundColor: s.present ? 'rgba(79, 142, 247, 0.15)' : 'rgba(248, 113, 113, 0.12)',
+            backgroundColor: s.present ? safeBg : criticalBg,
+            borderColor: s.present ? safeBorder : criticalBorder,
+            borderWidth: 1,
           },
         ]}
       >
         {s.present ? (
-          <CheckCircle size={16} color={colors.emerald} />
+          <CheckCircle size={14} color={safeColor} />
         ) : (
-          <XCircle size={16} color={colors.danger} />
+          <XCircle size={14} color={criticalColor} />
         )}
       </View>
       <View style={{ flex: 1 }}>
         <Text style={[styles.sessionTitle, { color: colors.textPrimary }]}>
           Session {s.session_number ?? s.session_id}
+          {s.topic ? ` — ${s.topic}` : ''}
         </Text>
         <View style={styles.sessionMetaRow}>
           <Clock size={11} color={colors.textMuted} />
           <Text style={[styles.sessionDate, { color: colors.textMuted }]}>
-            {s.date} at {s.time}
+            {s.date} · {s.time}
           </Text>
         </View>
       </View>
       <Text
         style={[
           styles.sessionStatus,
-          { color: s.present ? colors.emerald : colors.danger },
+          { color: s.present ? safeColor : criticalColor },
         ]}
       >
         {s.present ? 'Present' : 'Absent'}
@@ -156,14 +212,21 @@ const SessionLogRow = React.memo<SessionLogRowProps>(({ session: s, colors }) =>
 SessionLogRow.displayName = 'SessionLogRow';
 
 type ViewMode = 'grid' | 'attendance' | 'detail' | 'safety';
+const INSTANT_SCAN_PREF_KEY = '@quorum_instant_scan';
 
 export const StudentDashboard: React.FC = () => {
   const { user, logout } = useAuthStore();
   const colors = useAppColors();
   const isLightMode = useThemeStore((s) => s.isLightMode);
+  const pendingScan = usePendingScanStore((s) => s.pendingScan);
+  const consumePendingScan = usePendingScanStore((s) => s.consumePendingScan);
 
   const [activeView, setActiveView] = useState<ViewMode>('grid');
   const [scannerVisible, setScannerVisible] = useState(false);
+  const [scanPhase, setScanPhase] = useState<ScannerStatusPhase>('idle');
+  const [scanInlineMessage, setScanInlineMessage] = useState<string | null>(null);
+  const [scanRetrySignal, setScanRetrySignal] = useState(0);
+  const [instantScanEnabled, setInstantScanEnabled] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ text: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
   const [courses, setCourses] = useState<StudentCourse[]>([]);
   const [coursesLoading, setCoursesLoading] = useState(false);
@@ -175,6 +238,58 @@ export const StudentDashboard: React.FC = () => {
 
   const [isOnline, setIsOnline] = useState(true);
   const [offlineCount, setOfflineCount] = useState(0);
+
+  // Smooth fade + gentle glide transition between student views (matches Web FadeSwitch)
+  const viewFadeAnim = useRef(new Animated.Value(1)).current;
+  const viewSlideAnim = useRef(new Animated.Value(0)).current;
+  const instantLaunchHandledRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    viewFadeAnim.setValue(0);
+    viewSlideAnim.setValue(18);
+    Animated.parallel([
+      Animated.timing(viewFadeAnim, {
+        toValue: 1,
+        duration: 520,
+        easing: Easing.out(Easing.exp),
+        useNativeDriver: true,
+      }),
+      Animated.timing(viewSlideAnim, {
+        toValue: 0,
+        duration: 520,
+        easing: Easing.out(Easing.exp),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [activeView, viewFadeAnim, viewSlideAnim]);
+
+  useEffect(() => {
+    AsyncStorage.getItem(INSTANT_SCAN_PREF_KEY)
+      .then((val) => {
+        const enabled = val === '1';
+        setInstantScanEnabled(enabled);
+        if (enabled && !instantLaunchHandledRef.current) {
+          instantLaunchHandledRef.current = true;
+          setScannerVisible(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
+
+  const toggleInstantScan = useCallback(async (next: boolean) => {
+    setInstantScanEnabled(next);
+    haptic.light();
+    try {
+      if (next) await AsyncStorage.setItem(INSTANT_SCAN_PREF_KEY, '1');
+      else await AsyncStorage.removeItem(INSTANT_SCAN_PREF_KEY);
+    } catch {
+      // Ignore storage write failure
+    }
+  }, []);
 
   useEffect(() => {
     const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -274,15 +389,45 @@ export const StudentDashboard: React.FC = () => {
     }
   }, []);
 
-  const handleQRScanned = useCallback(async (tokenUuid: string) => {
-    if (isProcessingScanRef.current) return;
-    isProcessingScanRef.current = true;
+  const handleCloseScanner = useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setScannerVisible(false);
+    setScanPhase('idle');
+    setScanInlineMessage(null);
+  }, []);
+
+  const scheduleScannerRetry = useCallback((message: string, delayMs = 450) => {
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    setScanPhase('retrying');
+    setScanInlineMessage(message);
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null;
+      setScanRetrySignal((n) => n + 1);
+      setScanPhase('idle');
+    }, delayMs);
+  }, []);
+
+  const handleQRScanned = useCallback(async (rawData: string) => {
+    if (isProcessingScanRef.current) return;
+    const tokenUuid = extractTokenUuid(rawData);
+    if (!tokenUuid) {
+      haptic.warning();
+      scheduleScannerRetry('Not a valid Quorum QR — keep aiming.', 900);
+      return;
+    }
+
+    isProcessingScanRef.current = true;
+    setScanPhase('processing');
+    setScanInlineMessage('Verifying…');
 
     if (!isOnline) {
       await offlineSync.saveScanOffline(tokenUuid);
       setOfflineCount((prev) => prev + 1);
       haptic.medium();
+      handleCloseScanner();
       setStatusMsg({ text: 'Offline: Scan saved. Will sync when connected.', type: 'info' });
       setTimeout(() => setStatusMsg(null), 4000);
       isProcessingScanRef.current = false;
@@ -291,27 +436,138 @@ export const StudentDashboard: React.FC = () => {
 
     setStatusMsg({ text: 'Processing attendance scan…', type: 'info' });
     try {
-      const res = await studentApi.markAttendance(tokenUuid);
+      let res;
+      try {
+        res = await studentApi.markAttendance(tokenUuid, 'in_app');
+      } catch (firstErr: any) {
+        const isCanceledFirst =
+          firstErr.code === 'ERR_CANCELED' || firstErr.name === 'CanceledError' || firstErr.name === 'AbortError';
+        if (!isCanceledFirst && (!firstErr.response || firstErr.code === 'ECONNABORTED')) {
+          await new Promise((r) => setTimeout(r, 600));
+          res = await studentApi.markAttendance(tokenUuid, 'in_app');
+        } else {
+          throw firstErr;
+        }
+      }
+      const courseLabel = res?.course_name ? ` (${res.course_name})` : '';
+      handleCloseScanner();
       if (res?.already_recorded) {
         haptic.warning();
         setStatusMsg({
-          text: res?.message || 'Already Recorded: You cannot mark attendance more than once for this session.',
+          text: `You're already marked present${courseLabel} ✓`,
           type: 'warning',
         });
       } else {
         haptic.success();
-        setStatusMsg({ text: 'Attendance marked successfully! ✓', type: 'success' });
+        setStatusMsg({ text: `Attendance marked successfully${courseLabel}! ✓`, type: 'success' });
       }
       fetchSummary();
     } catch (err: any) {
+      const isCanceled =
+        err.code === 'ERR_CANCELED' || err.name === 'CanceledError' || err.name === 'AbortError';
+      if (isCanceled) {
+        scheduleScannerRetry('Retrying scan…', 300);
+        isProcessingScanRef.current = false;
+        return;
+      }
+
+      const data = err.response?.data;
+
+      // Lie-Fi Offline Rescue: only after retry also fails to reach server
+      if (!err.response || err.code === 'ECONNABORTED') {
+        await offlineSync.saveScanOffline(tokenUuid);
+        setOfflineCount((prev) => prev + 1);
+        haptic.medium();
+        handleCloseScanner();
+        setStatusMsg({
+          text: "Couldn't reach server — scan saved offline and will sync when reconnected.",
+          type: 'info',
+        });
+        setTimeout(() => setStatusMsg(null), 5000);
+        isProcessingScanRef.current = false;
+        return;
+      }
+
+      // Smart Auto-Retry: keep camera warm if QR rotated mid-scan
+      if (
+        data?.code === 'TOKEN_EXPIRED' ||
+        data?.error === 'QR code expired — please scan the latest code.'
+      ) {
+        haptic.light();
+        scheduleScannerRetry('Code rotated — locking onto new code…', 400);
+        isProcessingScanRef.current = false;
+        return;
+      }
+
       haptic.error();
-      const msg = err.response?.data?.error || 'Error marking attendance';
+      handleCloseScanner();
+      const msg = data?.error || 'Error marking attendance';
       setStatusMsg({ text: msg, type: 'error' });
     } finally {
       isProcessingScanRef.current = false;
     }
     setTimeout(() => setStatusMsg(null), 4000);
-  }, [isOnline, fetchSummary]);
+  }, [isOnline, fetchSummary, handleCloseScanner, scheduleScannerRetry]);
+
+  // Consume deep-linked native camera QR scans automatically on arrival / post-login
+  useEffect(() => {
+    if (!pendingScan) return;
+    const queued = consumePendingScan();
+    if (!queued?.tokenUuid) return;
+
+    const processNativeScan = async () => {
+      if (!isOnline) {
+        await offlineSync.saveScanOffline(queued.tokenUuid);
+        setOfflineCount((prev) => prev + 1);
+        haptic.medium();
+        setStatusMsg({ text: 'Offline: Scan saved. Will sync when connected.', type: 'info' });
+        setTimeout(() => setStatusMsg(null), 5000);
+        return;
+      }
+
+      setStatusMsg({ text: 'Marking attendance from camera link…', type: 'info' });
+      try {
+        const res = await studentApi.markAttendance(queued.tokenUuid, 'native_camera');
+        const courseLabel = res?.course_name ? ` (${res.course_name})` : '';
+        if (res?.already_recorded) {
+          haptic.warning();
+          setStatusMsg({
+            text: `You're already marked present${courseLabel} ✓`,
+            type: 'warning',
+          });
+        } else {
+          haptic.success();
+          setStatusMsg({
+            text: `Attendance marked successfully${courseLabel}! ✓`,
+            type: 'success',
+          });
+        }
+        fetchSummary();
+      } catch (err: any) {
+        const data = err.response?.data;
+        if (!err.response || err.code === 'ECONNABORTED') {
+          await offlineSync.saveScanOffline(queued.tokenUuid);
+          setOfflineCount((prev) => prev + 1);
+          haptic.medium();
+          setStatusMsg({
+            text: 'Weak signal — scan safely saved! Will auto-sync when signal returns.',
+            type: 'info',
+          });
+        } else if (data?.code === 'TOKEN_EXPIRED') {
+          haptic.light();
+          setScanPhase('idle');
+          setScanInlineMessage('Signed in! Point at the current QR code to finish marking.');
+          setScannerVisible(true);
+        } else {
+          haptic.error();
+          setStatusMsg({ text: data?.error || 'Could not mark attendance.', type: 'error' });
+        }
+      }
+      setTimeout(() => setStatusMsg(null), 5000);
+    };
+
+    processNativeScan();
+  }, [pendingScan, consumePendingScan, isOnline, fetchSummary]);
 
   const handleShareSummary = useCallback(async () => {
     if (courses.length === 0) return;
@@ -375,9 +631,12 @@ export const StudentDashboard: React.FC = () => {
     }
   }, []);
 
+  const safeColor = colors.emerald;
+  const criticalColor = isLightMode ? '#B91C1C' : '#FCA5A5';
+
   const pctColor = useCallback(
-    (pct: number) => (pct >= 75 ? colors.emerald : pct >= 50 ? colors.warning : colors.danger),
-    [colors.emerald, colors.warning, colors.danger]
+    (pct: number) => (pct >= 75 ? safeColor : criticalColor),
+    [safeColor, criticalColor]
   );
 
   if (activeView === 'safety') {
@@ -511,8 +770,8 @@ export const StudentDashboard: React.FC = () => {
                     totalSessions === 0
                       ? colors.textMuted
                       : overallPct >= 75
-                      ? colors.emerald
-                      : colors.warning
+                      ? safeColor
+                      : criticalColor
                   }
                   trackColor={isLightMode ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.08)'}
                 />
@@ -528,8 +787,8 @@ export const StudentDashboard: React.FC = () => {
                           totalSessions === 0
                             ? colors.textPrimary
                             : overallPct >= 75
-                            ? colors.emerald
-                            : colors.warning,
+                            ? safeColor
+                            : criticalColor,
                       },
                     ]}
                   >
@@ -563,18 +822,18 @@ export const StudentDashboard: React.FC = () => {
                       backgroundColor:
                         atRiskCount > 0
                           ? isLightMode
-                            ? 'rgba(220, 38, 38, 0.12)'
-                            : 'rgba(248, 113, 113, 0.15)'
+                            ? 'rgba(220, 38, 38, 0.10)'
+                            : 'rgba(239, 68, 68, 0.14)'
                           : isLightMode
-                          ? 'rgba(37, 99, 235, 0.08)'
-                          : 'rgba(79, 142, 247, 0.12)',
+                          ? 'rgba(37, 99, 235, 0.10)'
+                          : 'rgba(79, 142, 247, 0.14)',
                     },
                   ]}
                 >
                   {atRiskCount > 0 ? (
-                    <TrendingDown size={22} color={colors.danger} />
+                    <TrendingDown size={22} color={criticalColor} />
                   ) : (
-                    <CheckCircle2 size={22} color={colors.emerald} />
+                    <CheckCircle2 size={22} color={safeColor} />
                   )}
                 </View>
                 <View style={styles.kpiTextContainer}>
@@ -585,13 +844,13 @@ export const StudentDashboard: React.FC = () => {
                     <Text
                       style={[
                         styles.kpiValue,
-                        { color: atRiskCount > 0 ? colors.danger : colors.emerald },
+                        { color: atRiskCount > 0 ? criticalColor : safeColor },
                       ]}
                     >
                       {atRiskCount}
                     </Text>
                     {atRiskCount === 0 && (
-                      <Text style={[styles.safeTag, { color: colors.emerald }]}>
+                      <Text style={[styles.safeTag, { color: safeColor }]}>
                         Safe
                       </Text>
                     )}
@@ -679,16 +938,20 @@ export const StudentDashboard: React.FC = () => {
             </TouchableOpacity>
           )}
 
-          {/* ── Main View: Action Cards ── */}
+          {/* ── Main View: Action Cards (with smooth fade + Open-straight-to-camera toggle) ── */}
           {activeView === 'grid' && (
-            <View style={styles.actionGrid}>
+            <Animated.View style={[styles.actionGrid, { opacity: viewFadeAnim, transform: [{ translateY: viewSlideAnim }] }]}>
               <DashboardActionCard
                 icon={ScanLine}
                 color={colors.emerald}
                 title="Scan QR Code"
                 description="Tap here to instantly open your camera and mark your attendance."
                 buttonText="Open Scanner"
-                onPress={() => setScannerVisible(true)}
+                onPress={() => {
+                  setScanPhase('idle');
+                  setScanInlineMessage(null);
+                  setScannerVisible(true);
+                }}
               />
               <DashboardActionCard
                 icon={BookOpen}
@@ -709,17 +972,45 @@ export const StudentDashboard: React.FC = () => {
                 buttonText="Check Safety"
                 onPress={() => setActiveView('safety')}
               />
-            </View>
+
+              {/* Compact Instant-Scanner launch preference */}
+              <View
+                style={[
+                  styles.instantScanRow,
+                  {
+                    backgroundColor: colors.cardBg,
+                    borderColor: colors.glassBorder,
+                  },
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.instantScanTitle, { color: colors.textPrimary }]}>
+                    Open straight to camera
+                  </Text>
+                  <Text style={[styles.instantScanSub, { color: colors.textMuted }]}>
+                    Launch QR scanner automatically on open
+                  </Text>
+                </View>
+                <Switch
+                  value={instantScanEnabled}
+                  onValueChange={toggleInstantScan}
+                  trackColor={{ false: colors.glassBorder, true: `${colors.emerald}90` }}
+                  thumbColor={instantScanEnabled ? colors.emerald : '#cbd5e1'}
+                />
+              </View>
+            </Animated.View>
           )}
 
           {/* ── Course Details List View ── */}
           {activeView === 'attendance' && (
-            <View
+            <Animated.View
               style={[
                 styles.panel,
                 {
                   backgroundColor: colors.cardBg,
                   borderColor: colors.glassBorder,
+                  opacity: viewFadeAnim,
+                  transform: [{ translateY: viewSlideAnim }],
                 },
               ]}
             >
@@ -821,17 +1112,19 @@ export const StudentDashboard: React.FC = () => {
                   )}
                 />
               )}
-            </View>
+            </Animated.View>
           )}
 
-          {/* ── Course Detail View with Session History ── */}
+          {/* ── Course Detail View with Visual Heatmap & Session History ── */}
           {activeView === 'detail' && selectedCourse && (
-            <View
+            <Animated.View
               style={[
                 styles.panel,
                 {
                   backgroundColor: colors.cardBg,
                   borderColor: colors.glassBorder,
+                  opacity: viewFadeAnim,
+                  transform: [{ translateY: viewSlideAnim }],
                 },
               ]}
             >
@@ -866,14 +1159,10 @@ export const StudentDashboard: React.FC = () => {
                 <SafetyBadge attended={selectedCourse.attended_count} total={selectedCourse.total_sessions} />
               </View>
 
-              {selectedCourse.is_at_risk && (
-                <View style={[styles.alertDanger, { borderColor: `${colors.danger}40` }]}>
-                  <AlertCircle size={16} color={colors.danger} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <Text style={[styles.alertText, { color: colors.danger }]}>
-                    Your attendance is below 75%. You may be at risk of academic action. Contact your instructor.
-                  </Text>
-                </View>
-              )}
+              {/* Session Overview Matrix */}
+              {!detailLoading && courseDetail?.session_log?.length ? (
+                <StudentAttendanceHeatmap sessionLog={courseDetail.session_log} />
+              ) : null}
 
               <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>
                 Session History
@@ -899,15 +1188,18 @@ export const StudentDashboard: React.FC = () => {
                   No sessions have been conducted for this course yet.
                 </Text>
               )}
-            </View>
+            </Animated.View>
           )}
         </ScrollView>
 
         {/* ── QR Scanner Modal ── */}
         <QRScannerModal
           visible={scannerVisible}
-          onClose={() => setScannerVisible(false)}
+          onClose={handleCloseScanner}
           onScanned={handleQRScanned}
+          scanStatus={scanPhase}
+          scanMessage={scanInlineMessage}
+          retrySignal={scanRetrySignal}
         />
 
         {/* Floating Bottom Tab Navigation */}
@@ -1212,5 +1504,23 @@ const styles = StyleSheet.create({
   shareReportText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  instantScanRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+  },
+  instantScanTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  instantScanSub: {
+    fontSize: 12,
+    marginTop: 2,
   },
 });

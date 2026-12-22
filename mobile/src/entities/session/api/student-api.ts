@@ -19,6 +19,8 @@ export interface SessionLog {
   session_number: number;
   date: string;
   time: string;
+  start_time?: string;
+  topic?: string;
   present: boolean;
 }
 
@@ -37,8 +39,17 @@ export const studentApi = {
     return response.data;
   },
 
-  async markAttendance(tokenUuid: string): Promise<{ already_recorded?: boolean; message?: string; [key: string]: any }> {
-    const response = await apiClient.post('/attendance/mark/', { token_uuid: tokenUuid });
+  async markAttendance(
+    tokenUuid: string,
+    source: 'in_app' | 'native_camera' = 'in_app'
+  ): Promise<{
+    already_recorded?: boolean;
+    message?: string;
+    course_name?: string;
+    session_topic?: string;
+    [key: string]: any;
+  }> {
+    const response = await apiClient.post('/attendance/mark/', { token_uuid: tokenUuid, source });
     return response.data;
   },
 };

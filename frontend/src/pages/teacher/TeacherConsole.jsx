@@ -32,6 +32,7 @@ export default function TeacherConsole({
     rotationInterval,
     setRotationInterval,
     tokenUuid,
+    scanUrl,
     qrCode,
     qrTimeLeft,
     qrLoading,
@@ -222,6 +223,7 @@ export default function TeacherConsole({
             rotationInterval={rotationInterval}
             setRotationInterval={setRotationInterval}
             tokenUuid={tokenUuid}
+            scanUrl={scanUrl}
             qrCode={qrCode}
             qrTimeLeft={qrTimeLeft}
             qrLoading={qrLoading}

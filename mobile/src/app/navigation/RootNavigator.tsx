@@ -15,9 +15,11 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { NavigationContainer, DarkTheme } from '@react-navigation/native';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, Linking } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 import { useAuthStore, userApi } from '@/entities/user';
+import { usePendingScanStore } from '@/entities/session/model/pendingScanStore';
+import { parseScanDeepLink } from '@/shared/lib/qrToken';
 import { secureStorage, TOKEN_KEYS } from '@/shared/lib/storage';
 import { setOnAuthFailure } from '@/shared/api';
 
@@ -42,8 +44,28 @@ const navTheme = {
 
 export const RootNavigator: React.FC = () => {
   const { isAuthenticated, setUser, logout, isLoading, setLoading } = useAuthStore();
+  const setPendingScan = usePendingScanStore((s) => s.setPendingScan);
   const [isReady, setIsReady] = useState(false);
   const splashHiddenRef = useRef(false);
+
+  // ---------------------------------------------------------------------------
+  // Deep-link handling for native phone camera QR scans
+  // Supports quorum://scan?t=<uuid> and https://<domain>/scan?t=<uuid>
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    const handleIncomingUrl = (url: string | null) => {
+      const tokenUuid = parseScanDeepLink(url);
+      if (tokenUuid) {
+        setPendingScan(tokenUuid);
+      }
+    };
+
+    Linking.getInitialURL().then(handleIncomingUrl).catch(() => {});
+    const sub = Linking.addEventListener('url', (event) => handleIncomingUrl(event.url));
+    return () => {
+      sub.remove();
+    };
+  }, [setPendingScan]);
 
   // ---------------------------------------------------------------------------
   // Wire up the global 401 handler once (auth failure → logout)

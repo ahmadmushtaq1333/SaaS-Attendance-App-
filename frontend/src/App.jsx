@@ -15,6 +15,7 @@ import SettingsDrawer from "./components/SettingsDrawer";
 import { useTeacherRoute } from "./hooks/useTeacherRoute";
 import { parseUTCDate } from "./utils/date";
 import { clearTeacherCache } from "./utils/teacherCache";
+import { readScanTokenFromLocation } from "./utils/qrToken";
 
 function LiveNavBadge({ expiryTime }) {
   const [secsLeft, setSecsLeft] = useState(() =>
@@ -61,6 +62,30 @@ function AppShell() {
   const [notifLoading, setNotifLoading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminTabRequest, setAdminTabRequest] = useState(null);
+  const [pendingNativeScan, setPendingNativeScan] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const token = readScanTokenFromLocation(window.location);
+    return token ? { tokenUuid: token, fromLogin: false } : null;
+  });
+  const [studentLaunchState, setStudentLaunchState] = useState(null);
+
+  // Strip ?t=<uuid> from browser history once captured so accidental refreshes never replay stale tokens
+  useEffect(() => {
+    if (typeof window !== "undefined" && readScanTokenFromLocation(window.location)) {
+      window.history.replaceState({}, "", "/");
+    }
+  }, []);
+
+  const clearNativeScan = useCallback(() => setPendingNativeScan(null), []);
+  const consumeStudentLaunch = useCallback(() => setStudentLaunchState(null), []);
+  const openScannerAfterNative = useCallback((promptText) => {
+    setPendingNativeScan(null);
+    setCurrentView("dashboard");
+    setStudentLaunchState({
+      view: "scanner",
+      statusMsg: { text: promptText, type: "info" },
+    });
+  }, []);
 
   // Teacher Console URL routing + live navbar badges (expiryTime avoids 1s App re-renders)
   const teacherRoute = useTeacherRoute();
@@ -236,11 +261,15 @@ function AppShell() {
             clearTeacherCache();
             teacherRoute.reset();
             setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
+            setPendingNativeScan((prev) =>
+              prev?.tokenUuid ? { ...prev, fromLogin: true } : null
+            );
             setUser(loggedInUser);
             if (loggedInUser.role === "student") setCurrentView("dashboard");
             else if (loggedInUser.role === "admin" || loggedInUser.is_staff) setCurrentView("admin");
             else setCurrentView("dashboard");
           }}
+          pendingScanToken={pendingNativeScan?.tokenUuid || null}
           lightMode={lightMode}
           setLightMode={setLightMode}
         />
@@ -444,6 +473,11 @@ function AppShell() {
               lightMode={lightMode}
               setLightMode={setLightMode}
               notificationsProps={notificationsProps}
+              pendingNativeScan={pendingNativeScan}
+              onClearNativeScan={clearNativeScan}
+              onOpenScannerAfterNative={openScannerAfterNative}
+              studentLaunchState={studentLaunchState}
+              onConsumeStudentLaunch={consumeStudentLaunch}
             />
           </main>
         ) : (
@@ -462,6 +496,11 @@ function AppShell() {
               lightMode={lightMode}
               setLightMode={setLightMode}
               notificationsProps={notificationsProps}
+              pendingNativeScan={pendingNativeScan}
+              onClearNativeScan={clearNativeScan}
+              onOpenScannerAfterNative={openScannerAfterNative}
+              studentLaunchState={studentLaunchState}
+              onConsumeStudentLaunch={consumeStudentLaunch}
             />
           </main>
         )}

@@ -23,6 +23,7 @@ export function useQrRotation({
   onClearError,
 }) {
   const [tokenUuid, setTokenUuid] = useState(initialTokenUuid);
+  const [scanUrl, setScanUrl] = useState(null);
   const [qrCode, setQrCode] = useState(initialQrCode);
   const [timeLeft, setTimeLeft] = useState(rotationInterval);
   const [loading, setLoading] = useState(false);
@@ -63,6 +64,7 @@ export function useQrRotation({
         if (res.data?.session_expired) {
           isExpiredRef.current = true;
           setTokenUuid(null);
+          setScanUrl(null);
           setQrCode(null);
           onSessionExpired?.();
           return;
@@ -70,6 +72,7 @@ export function useQrRotation({
 
         if (res.data?.is_paused) {
           setTokenUuid(null);
+          setScanUrl(null);
           setQrCode(null);
           return;
         }
@@ -78,6 +81,9 @@ export function useQrRotation({
 
         if (res.data?.token_uuid) {
           setTokenUuid(res.data.token_uuid);
+        }
+        if (typeof res.data?.scan_url === "string" && res.data.scan_url) {
+          setScanUrl(res.data.scan_url);
         }
         if (res.data?.qr_code) {
           setQrCode(res.data.qr_code);
@@ -120,6 +126,7 @@ export function useQrRotation({
     if (!sessionId) {
       prevSessionIdRef.current = null;
       setTokenUuid(null);
+      setScanUrl(null);
       setQrCode(null);
       setTimeLeft(DEFAULT_ROTATION_SEC);
       return;
@@ -184,5 +191,5 @@ export function useQrRotation({
     await fetchQr(true, { force: true });
   }, [fetchQr]);
 
-  return { tokenUuid, qrCode, timeLeft, loading, forceRotate };
+  return { tokenUuid, scanUrl, qrCode, timeLeft, loading, forceRotate };
 }

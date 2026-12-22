@@ -9,6 +9,7 @@ import ReplicateAttendanceButton from "../../components/ReplicateAttendanceButto
 import RosterPanel from "../../components/teacher/RosterPanel";
 import RollCallModal from "../../components/teacher/RollCallModal";
 import ConfirmModal from "../../components/ui/ConfirmModal";
+import { buildScanUrl } from "../../utils/qrToken";
 
 export default function LiveTab({
   courses = [],
@@ -17,6 +18,7 @@ export default function LiveTab({
   rotationInterval = 10,
   setRotationInterval,
   tokenUuid = null,
+  scanUrl = null,
   qrCode = null,
   qrTimeLeft = 10,
   qrLoading = false,
@@ -276,7 +278,7 @@ export default function LiveTab({
             >
               <div className="qr-ring" style={{ position: "relative" }}>
                 <QRCodeDisplay
-                  value={tokenUuid}
+                  value={buildScanUrl(tokenUuid, scanUrl)}
                   fallbackSrc={qrCode}
                   size={216}
                   alt="Attendance QR Code"
@@ -298,6 +300,12 @@ export default function LiveTab({
                 </div>
               </div>
             </button>
+          )}
+
+          {!isPaused && (
+            <div style={{ fontSize: 12, color: "var(--text-muted)", textAlign: "center", marginTop: -6 }}>
+              Scan with Quorum or your phone&apos;s camera
+            </div>
           )}
 
           {/* Rotation Controls */}
@@ -412,7 +420,7 @@ export default function LiveTab({
       {/* Projector Fullscreen Modal */}
       <QrZoomModal
         open={isZoomed && Boolean(activeSession)}
-        tokenUuid={tokenUuid}
+        tokenUuid={buildScanUrl(tokenUuid, scanUrl)}
         qrCode={qrCode}
         timeLeft={qrTimeLeft}
         rotationInterval={rotationInterval}
