@@ -126,10 +126,15 @@ else:
 RAILWAY_DOMAIN = config("RAILWAY_PUBLIC_DOMAIN", default="")
 VERCEL_DOMAIN = config("VERCEL_DOMAIN", default="")
 
-ALLOWED_HOSTS = config(
-    "ALLOWED_HOSTS",
-    default="localhost,127.0.0.1"
-).split(",")
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in config("ALLOWED_HOSTS", default="localhost,127.0.0.1").split(",")
+    if h.strip()
+]
+
+# Allow Railway's internal healthcheck probe host (used for healthcheckPath = "/api/health/")
+if "healthcheck.railway.app" not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append("healthcheck.railway.app")
 
 # Append Railway domain automatically if set
 if RAILWAY_DOMAIN and RAILWAY_DOMAIN not in ALLOWED_HOSTS:
