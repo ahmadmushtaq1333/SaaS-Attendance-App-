@@ -15,7 +15,22 @@ from apps.attendance.models import AttendanceRecord, AttendanceSession
 from apps.courses.models import Course, CourseInstructor, Enrollment
 from shared.admin_scoping import scope_for_admin
 from shared.attendance_utils import calculate_attendance_percentage, calculate_attendance_safety
+from shared.background_tasks import dispatch_celery_or_thread, get_background_task_status
+from shared.cache_utils import (
+    attach_etag_headers,
+    build_not_modified_response,
+    build_weak_etag,
+    get_epoch,
+    get_epochs_many,
+    invalidate_course_caches,
+    request_matches_etag,
+    safe_cache_get,
+    safe_cache_set,
+)
 from .email_templates import ATTENDANCE_THRESHOLD, TIER_CONFIG, get_tier_for_percentage
+
+COURSE_REPORT_CACHE_TTL = 30
+TEACHER_OVERVIEW_CACHE_TTL = 30
 from .models import NotificationLog, TeacherNotificationPreference
 from .services import (
     COOLDOWN_HOURS,
@@ -99,6 +114,19 @@ class CourseReportView(APIView):
             return Response({"error": msg}, status=status.HTTP_404_NOT_FOUND)
 
         date_from, date_to = _parse_date_bounds(request)
+
+        course_epoch = get_epoch(f"course:{course.id}")
+        raw_from = request.query_params.get("date_from") or ""
+        raw_to = request.query_params.get("date_to") or ""
+        cache_key = f"view:course_report:c{course.id}:f{raw_from}:t{raw_to}:e{course_epoch}"
+        etag = build_weak_etag(cache_key)
+        if request_matches_etag(request, etag):
+            return build_not_modified_response(etag)
+
+        cached_payload = safe_cache_get(cache_key)
+        if cached_payload is not None:
+            return attach_etag_headers(Response(cached_payload), etag)
+
         sessions, enrollments, attendance_set, session_present_counts, total_sessions = compute_course_student_metrics(
             course, date_from=date_from, date_to=date_to
         )
@@ -179,7 +207,7 @@ class CourseReportView(APIView):
             for ci in CourseInstructor.objects.filter(course=course).select_related("instructor")
         ]
 
-        return Response({
+        payload = {
             "course_id": course.id,
             "course_name": course.name,
             "institution_name": course.institution.name if course.institution else None,
@@ -192,7 +220,9 @@ class CourseReportView(APIView):
             "session_list": session_list,
             "students": students_report,
             "defaulters_list": defaulters_list,
-        })
+        }
+        safe_cache_set(cache_key, payload, timeout=COURSE_REPORT_CACHE_TTL)
+        return attach_etag_headers(Response(payload), etag)
 
 
 class TeacherOverviewView(APIView):
@@ -207,7 +237,7 @@ class TeacherOverviewView(APIView):
         now = timezone.now()
         week_ago = now - timedelta(days=7)
 
-        assigned_course_ids = list(
+        assigned_course_ids = sorted(
             CourseInstructor.objects.filter(instructor=user).values_list("course_id", flat=True)
         )
         if not assigned_course_ids:
@@ -220,6 +250,19 @@ class TeacherOverviewView(APIView):
                 "top_at_risk": [],
                 "course_summaries": [],
             })
+
+        # Single Redis MGET across only this teacher's courses (zero cross-teacher thrashing)
+        course_namespaces = [f"course:{cid}" for cid in assigned_course_ids]
+        epochs = get_epochs_many(course_namespaces)
+        epoch_sig = "_".join(f"{cid}:{epochs[f'course:{cid}']}" for cid in assigned_course_ids)
+        cache_key = f"view:teacher_overview:t{user.id}:{epoch_sig}"
+        etag = build_weak_etag(cache_key)
+        if request_matches_etag(request, etag):
+            return build_not_modified_response(etag)
+
+        cached_payload = safe_cache_get(cache_key)
+        if cached_payload is not None:
+            return attach_etag_headers(Response(cached_payload), etag)
 
         courses = list(
             Course.objects.filter(id__in=assigned_course_ids)
@@ -313,7 +356,7 @@ class TeacherOverviewView(APIView):
 
         at_risk_rows.sort(key=lambda r: (r["attendance_percentage"], r["email"]))
 
-        return Response({
+        payload = {
             "courses_count": len(courses),
             "sessions_this_week": sessions_this_week,
             "total_sessions": total_sessions,
@@ -321,7 +364,9 @@ class TeacherOverviewView(APIView):
             "active_session": active_session_data,
             "top_at_risk": at_risk_rows[:8],
             "course_summaries": course_summaries,
-        })
+        }
+        safe_cache_set(cache_key, payload, timeout=TEACHER_OVERVIEW_CACHE_TTL)
+        return attach_etag_headers(Response(payload), etag)
 
 
 class StudentCourseProfileView(APIView):
@@ -501,7 +546,32 @@ class BulkNotifyTierView(APIView):
         task_id = None
         try:
             from .tasks import send_tier_notification_async
-            task = send_tier_notification_async.delay(
+
+            def _sync_tier_runner():
+                try:
+                    c = Course.objects.select_related("institution").get(id=course.id)
+                    sent_count = send_tier_notification(
+                        c,
+                        tier,
+                        target_emails,
+                        custom_note=custom_note,
+                        instructor_name=instructor_name,
+                    )
+                    NotificationLog.objects.filter(id__in=log_ids).update(status="sent")
+                    return {
+                        "success": True,
+                        "course_id": course.id,
+                        "tier": tier,
+                        "sent_count": sent_count,
+                        "recipients": target_emails,
+                    }
+                except Exception:
+                    NotificationLog.objects.filter(id__in=log_ids).update(status="failed")
+                    raise
+
+            task_id = dispatch_celery_or_thread(
+                send_tier_notification_async,
+                _sync_tier_runner,
                 course.id,
                 tier,
                 target_emails,
@@ -509,7 +579,6 @@ class BulkNotifyTierView(APIView):
                 instructor_name=instructor_name,
                 log_ids=log_ids,
             )
-            task_id = str(task.id)
             NotificationLog.objects.filter(id__in=log_ids).update(task_id=task_id)
         except Exception:
             try:
@@ -525,6 +594,8 @@ class BulkNotifyTierView(APIView):
             except Exception as e:
                 NotificationLog.objects.filter(id__in=log_ids).update(status="failed")
                 return Response({"error": f"Failed to send email: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        invalidate_course_caches(course.id, institution_id=course.institution_id)
 
         AuditLogService.log(
             actor=user,
@@ -615,14 +686,37 @@ class NotifyStudentView(APIView):
         task_id = None
         try:
             from .tasks import notify_student_attendance_async
-            task = notify_student_attendance_async.delay(
+
+            def _sync_student_runner():
+                try:
+                    c = Course.objects.select_related("institution").get(id=course.id)
+                    st = User.objects.get(id=student.id, role="student")
+                    sent_tier = notify_student_attendance(
+                        c,
+                        st,
+                        custom_note=custom_note,
+                        instructor_name=instructor_name,
+                    )
+                    NotificationLog.objects.filter(id=log.id).update(status="sent")
+                    return {
+                        "success": True,
+                        "course_id": course.id,
+                        "student_id": student.id,
+                        "tier": sent_tier,
+                    }
+                except Exception:
+                    NotificationLog.objects.filter(id=log.id).update(status="failed")
+                    raise
+
+            task_id = dispatch_celery_or_thread(
+                notify_student_attendance_async,
+                _sync_student_runner,
                 course.id,
                 student.id,
                 custom_note=custom_note,
                 instructor_name=instructor_name,
                 log_id=log.id,
             )
-            task_id = str(task.id)
             log.task_id = task_id
             log.save(update_fields=["task_id"])
         except Exception:
@@ -641,6 +735,8 @@ class NotifyStudentView(APIView):
                 log.status = "failed"
                 log.save(update_fields=["status"])
                 return Response({"error": f"Failed to send email: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        invalidate_course_caches(course.id, institution_id=course.institution_id)
 
         return Response({
             "message": f"Notice queued for {student.email}.",
@@ -667,6 +763,11 @@ class AsyncTaskStatusView(APIView):
                 "ready": True,
                 "result": {"success": True, "executed": "synchronously"},
             })
+
+        # Check Redis/cache status for lightweight ThreadPool-dispatched tasks first
+        bg_status = get_background_task_status(task_id)
+        if bg_status is not None:
+            return Response(bg_status)
 
         try:
             from celery.result import AsyncResult

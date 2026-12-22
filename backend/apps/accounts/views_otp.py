@@ -45,7 +45,7 @@ def generate_and_send_otp(user, purpose="verify"):
 class SendVerificationCodeView(APIView):
     permission_classes = [AllowAny]
 
-    @simple_ratelimit(rate='5/m')
+    @simple_ratelimit(rate='5/m', key='ip+email')
     def post(self, request):
         email = request.data.get("email")
         if not email:
@@ -67,7 +67,7 @@ class SendVerificationCodeView(APIView):
 class VerifyEmailView(APIView):
     permission_classes = [AllowAny]
 
-    @simple_ratelimit(rate='10/m')
+    @simple_ratelimit(rate='10/m', key='ip+email')
     def post(self, request):
         email = request.data.get("email")
         code = request.data.get("code")

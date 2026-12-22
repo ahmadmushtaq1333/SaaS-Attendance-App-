@@ -70,6 +70,14 @@ TEMPLATES = [
 WSGI_APPLICATION = "attendance_saas.wsgi.application"
 ASGI_APPLICATION = "attendance_saas.asgi.application"
 
+# ── Default Cache (overridden by Redis in prod.py, optional local Redis in dev.py) ──
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "quorum-default-locmem",
+    }
+}
+
 # ── Channels / WebSocket Settings ──────────────────────────────────────────────
 CHANNEL_LAYERS = {
     "default": {
@@ -115,6 +123,17 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
+    # Campus-Wi-Fi-safe global anti-abuse throttles (disabled during automated tests).
+    # 1000/min anon lets 200-300+ students on a shared campus NAT IP log in together
+    # while blocking automated scraper/DDoS traffic that would inflate Railway bills.
+    "DEFAULT_THROTTLE_CLASSES": () if TESTING else (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": config("DRF_THROTTLE_ANON", default="1000/min"),
+        "user": config("DRF_THROTTLE_USER", default="300/min"),
+    },
 }
 
 SPECTACULAR_SETTINGS = {
@@ -165,6 +184,10 @@ DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="Quorum <muhammadahmad
 
 # ── Celery & Redis Settings ────────────────────────────────────────────────────
 REDIS_URL = config("REDIS_URL", default="redis://127.0.0.1:6379/0")
+# Keep CELERY_WORKER_ENABLED=False by default on single-container Railway to save
+# ~60-90 MB continuous RAM; emails dispatch via lightweight ThreadPoolExecutor instead.
+# Flip CELERY_WORKER_ENABLED=True whenever you deploy a dedicated Celery worker.
+CELERY_WORKER_ENABLED = config("CELERY_WORKER_ENABLED", default=False, cast=bool)
 CELERY_BROKER_URL = config("CELERY_BROKER_URL", default=REDIS_URL)
 CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default=REDIS_URL)
 CELERY_ACCEPT_CONTENT = ["json"]
@@ -173,9 +196,12 @@ CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 30 * 60  # 30 minutes
+CELERY_RESULT_EXPIRES = 3600  # 1 hour — prevents Redis RAM bloat
+CELERY_BROKER_POOL_LIMIT = 2
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 # When True, Celery tasks execute eagerly in-process (synchronously),
 # providing a 100% reliable fallback in development environments where Redis isn't running.
-CELERY_TASK_ALWAYS_EAGER = config("CELERY_TASK_ALWAYS_EAGER", default=True, cast=bool)
+CELERY_TASK_ALWAYS_EAGER = config("CELERY_TASK_ALWAYS_EAGER", default=not CELERY_WORKER_ENABLED, cast=bool)
 CELERY_TASK_EAGER_PROPAGATES = True
 
 # Optional Celery Beat schedule for weekly teacher at-risk attendance digests

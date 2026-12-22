@@ -8,6 +8,8 @@ DEBUG = False
 # Railway terminates TLS at its proxy; this tells Django the request is HTTPS.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_SSL_REDIRECT = True
+# Exempt internal Railway healthcheck endpoint from HTTPS redirect
+SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]
 
 # HSTS — instruct browsers to always use HTTPS for 1 year.
 SECURE_HSTS_SECONDS = 31536000
@@ -61,66 +63,63 @@ LOGGING = {
     },
 }
 
-# ── Celery & Channel Layers in Production ──────────────────────────────────────
-# Automatically detect Redis from Railway environment variables
-REDIS_URL = (
-    config("REDIS_PRIVATE_URL", default="")
-    or config("REDIS_URL", default="")
+# ── Unified Redis (Embedded $0 Container Redis OR External REDIS_URL) ─────────
+from shared.redis_config import (
+    build_channel_layer_config,
+    build_redis_cache_config,
+    resolve_redis_url,
+    with_redis_db,
 )
 
-REDIS_HOST = config("REDISHOST", default="")
-if not REDIS_URL and REDIS_HOST:
-    redis_user = config("REDISUSER", default="default")
-    redis_password = config("REDISPASSWORD", default="")
-    redis_port = config("REDISPORT", default="6379")
-    auth_part = f"{redis_user}:{redis_password}@" if redis_password else ""
-    REDIS_URL = f"redis://{auth_part}{REDIS_HOST}:{redis_port}/0"
-
-# Verify if a valid external Redis is actually configured (avoid 127.0.0.1 in production container)
-REDIS_AVAILABLE = bool(
-    REDIS_URL and not any(h in REDIS_URL for h in ("127.0.0.1", "localhost"))
-)
+REDIS_URL, EMBEDDED_REDIS_ACTIVE = resolve_redis_url(allow_embedded=True)
+REDIS_AVAILABLE = bool(REDIS_URL)
 
 if REDIS_AVAILABLE:
-    CHANNEL_LAYERS = {
-        "default": {
-            "BACKEND": "channels_redis.core.RedisChannelLayer",
-            "CONFIG": {
-                "hosts": [REDIS_URL],
-            },
-        },
+    # DB 0: Django Cache (WebAuthn challenges, atomic rate limits, QR hot-path, reports)
+    CACHES = {
+        "default": build_redis_cache_config(
+            REDIS_URL,
+            db_index=0,
+            max_connections=config("REDIS_MAX_CONNECTIONS", default=64, cast=int),
+            key_prefix="quorum",
+            default_timeout=300,
+        )
     }
-    CELERY_BROKER_URL = config("CELERY_BROKER_URL", default=REDIS_URL)
-    CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default=REDIS_URL)
-    # Tasks run async by default only if Redis is configured, unless overridden
-    CELERY_TASK_ALWAYS_EAGER = config("CELERY_TASK_ALWAYS_EAGER", default=False, cast=bool)
+    # DB 1: Django Channels WebSocket pub/sub (memory-bounded)
+    CHANNEL_LAYERS = {
+        "default": build_channel_layer_config(REDIS_URL, db_index=1)
+    }
+    # DB 2: Celery broker & result backend (only async when CELERY_WORKER_ENABLED=True)
+    CELERY_WORKER_ENABLED = config("CELERY_WORKER_ENABLED", default=False, cast=bool)
+    if CELERY_WORKER_ENABLED:
+        celery_redis_url = with_redis_db(REDIS_URL, 2)
+        CELERY_BROKER_URL = config("CELERY_BROKER_URL", default=celery_redis_url)
+        CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default=celery_redis_url)
+        CELERY_TASK_ALWAYS_EAGER = config("CELERY_TASK_ALWAYS_EAGER", default=False, cast=bool)
+    else:
+        # Save ~60-90 MB RAM on single-container Railway: emails dispatch via
+        # shared.background_tasks (bounded ThreadPoolExecutor) while direct Celery
+        # calls remain safe in eager mode (never trapped unconsumed in Redis).
+        CELERY_BROKER_URL = "memory://"
+        CELERY_RESULT_BACKEND = "cache+memory://"
+        CELERY_TASK_ALWAYS_EAGER = True
 else:
-    # Graceful in-memory fallback: single-container Daphne on Railway works seamlessly
-    # without crashing WebSocket connections with Error 111.
+    # Fallback when EMBEDDED_REDIS=0 and no external REDIS_URL is configured
     CHANNEL_LAYERS = {
         "default": {
             "BACKEND": "channels.layers.InMemoryChannelLayer"
         }
     }
-    # Execute Celery tasks synchronously in-process so bulk operations (e.g. bulk emails)
-    # never fail or get lost due to a missing/unreachable Redis broker.
+    CELERY_WORKER_ENABLED = False
     CELERY_BROKER_URL = "memory://"
     CELERY_RESULT_BACKEND = "cache+memory://"
-    CELERY_TASK_ALWAYS_EAGER = config("CELERY_TASK_ALWAYS_EAGER", default=True, cast=bool)
-
-# ── Shared Cache (database-backed, cross-worker safe) ─────────────────────────
-# LocMemCache (the Django default) is per-process. With Gunicorn's 2 workers,
-# worker A writes the WebAuthn challenge but worker B can't see it, causing
-# every challenge lookup to fail with "challenge expired" → HTTP 400.
-# DatabaseCache stores entries in MySQL (already provisioned) so all workers
-# share the same state without needing a separate Redis service.
-# Run once on first deploy: python manage.py createcachetable
-CACHES = {
-    "default": {
-        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
-        "LOCATION": "django_cache",
+    CELERY_TASK_ALWAYS_EAGER = True
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "django_cache",
+        }
     }
-}
 
 # Railway provides the app's public URL automatically
 # RAILWAY_PUBLIC_DOMAIN is set by Railway for each service
@@ -146,6 +145,7 @@ DATABASES = {
         "HOST": config("MYSQLHOST", default=config("DB_HOST", default="db")),
         "PORT": config("MYSQLPORT", default=config("DB_PORT", default="3306")),
         "CONN_MAX_AGE": config("CONN_MAX_AGE", default=60, cast=int),
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
             "charset": "utf8mb4",
             "connect_timeout": 10,
@@ -168,7 +168,14 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
-STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
+}
 
 # ── CORS: allow Vercel frontend ────────────────────────────────────────────────
 CORS_ALLOWED_ORIGINS = config(

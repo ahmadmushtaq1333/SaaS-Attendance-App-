@@ -29,7 +29,7 @@ class MeView(APIView):
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
 
-    @simple_ratelimit(rate='10/m')
+    @simple_ratelimit(rate='10/m', key='ip+email')
     def post(self, request, *args, **kwargs):
         response = super().post(request, *args, **kwargs)
         if response.status_code == 200:
@@ -64,7 +64,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 
 
 class CookieTokenRefreshView(TokenRefreshView):
-    @simple_ratelimit(rate='10/m')
+    @simple_ratelimit(rate='120/m', key='ip')
     def post(self, request, *args, **kwargs):
         refresh_token = request.COOKIES.get('refresh_token')
         if refresh_token and not request.data.get('refresh'):

@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.accounts.permissions import IsTeacher
 from apps.attendance.models import AttendanceSession, AttendanceRecord
 from apps.courses.models import Enrollment
+from shared.cache_utils import invalidate_course_caches, invalidate_session_present_count
 
 User = get_user_model()
 
@@ -108,6 +109,8 @@ class AttendanceOverrideView(views.APIView):
                     ).delete()
 
         if results["success"]:
+            invalidate_session_present_count(session.id)
+            invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
             from apps.accounts.services.audit_service import AuditLogService
             AuditLogService.log(
                 actor=request.user,

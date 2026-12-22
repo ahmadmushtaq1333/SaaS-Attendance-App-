@@ -223,7 +223,8 @@ export function useTeacherSession() {
     fetchActiveSession();
   }, [fetchCourses, fetchOverview, fetchActiveSession]);
 
-  // Load & adaptively poll lightweight roster when a session is active
+  // Load & adaptively poll lightweight roster when a session is active.
+  // Skips polling while tab is hidden (slow-3G & Railway cost saver) and re-syncs on focus.
   useEffect(() => {
     if (!activeSession?.id) {
       setRoster(null);
@@ -231,11 +232,27 @@ export function useTeacherSession() {
       return;
     }
     fetchRoster(activeSession.id);
-    const pollMs = isWsConnected ? 30000 : 5000;
+    const pollMs = isWsConnected ? 60000 : 8000;
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       fetchRoster(activeSession.id, { silent: true });
     }, pollMs);
-    return () => clearInterval(interval);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        fetchRoster(activeSession.id, { silent: true });
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
   }, [activeSession?.id, isWsConnected, fetchRoster]);
 
   // Server-synced countdown timer derived from activeSession.expiry_time (Fixes B11c)
@@ -264,7 +281,7 @@ export function useTeacherSession() {
       setActionLoading(true);
       setError("");
       try {
-        const res = await API.post("/sessions/", {
+        const res = await API.post("/sessions/?lightweight=1", {
           course_id: courseId,
           duration_minutes: clampedDuration,
           topic: (topic || "").trim(),
@@ -324,7 +341,7 @@ export function useTeacherSession() {
     async (minutes = 5) => {
       if (!activeSession) return;
       try {
-        const res = await API.patch(`/sessions/${activeSession.id}/`, { extend_minutes: minutes });
+        const res = await API.patch(`/sessions/${activeSession.id}/?lightweight=1`, { extend_minutes: minutes });
         setActiveSession(res.data);
         toast.success(`Extended session by +${minutes} min.`);
       } catch (err) {
@@ -338,7 +355,7 @@ export function useTeacherSession() {
     if (!activeSession) return;
     const nextPaused = !activeSession.is_paused;
     try {
-      const res = await API.patch(`/sessions/${activeSession.id}/`, { is_paused: nextPaused });
+      const res = await API.patch(`/sessions/${activeSession.id}/?lightweight=1`, { is_paused: nextPaused });
       setActiveSession(res.data);
       toast.info(nextPaused ? "Scanning paused. Students cannot mark attendance." : "Scanning resumed.");
     } catch (err) {
@@ -349,7 +366,7 @@ export function useTeacherSession() {
   const updateSessionTopic = useCallback(
     async (sessionId, topic) => {
       try {
-        const res = await API.patch(`/sessions/${sessionId}/`, { topic });
+        const res = await API.patch(`/sessions/${sessionId}/?lightweight=1`, { topic });
         if (activeSession?.id === sessionId) {
           setActiveSession(res.data);
         }

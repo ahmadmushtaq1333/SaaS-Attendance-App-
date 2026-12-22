@@ -35,14 +35,20 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
         from django.utils import timezone
         return bool(obj.expiry_time and obj.expiry_time > timezone.now())
 
-    def get_token_uuid(self, obj):
+    def _resolve_active_token(self, obj):
         if obj.is_replicated or obj.is_paused or obj.deleted_at is not None:
             return None
         from django.utils import timezone
         if obj.expiry_time and obj.expiry_time <= timezone.now():
             return None
-        from .qr_service import get_or_create_active_token
-        token = get_or_create_active_token(obj)
+        cache_attr = "_resolved_active_qr_token"
+        if not hasattr(obj, cache_attr):
+            from .qr_service import get_or_create_active_token
+            setattr(obj, cache_attr, get_or_create_active_token(obj))
+        return getattr(obj, cache_attr)
+
+    def get_token_uuid(self, obj):
+        token = self._resolve_active_token(obj)
         return str(token.token_uuid) if token else None
 
     def get_session_number(self, obj):
@@ -60,14 +66,14 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
         return obj.records.count()
 
     def get_qr_code(self, obj):
-        if obj.is_replicated or obj.is_paused or obj.deleted_at is not None:
+        # Omit server-side base64 PNG rendering when client renders QR locally on <canvas>
+        if self.context.get("lightweight"):
             return None
-        from django.utils import timezone
-        # Do not generate heavy QR images or new DB tokens for expired sessions
-        if obj.expiry_time and obj.expiry_time <= timezone.now():
+        token = self._resolve_active_token(obj)
+        if not token:
             return None
-        from .qr_service import get_session_qr_code
-        return get_session_qr_code(obj)
+        from .qr_service import generate_qr_data_uri
+        return generate_qr_data_uri(token.token_uuid)
 
 
 class AttendanceSessionListSerializer(serializers.ModelSerializer):
@@ -96,14 +102,20 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
         from django.utils import timezone
         return bool(obj.expiry_time and obj.expiry_time > timezone.now())
 
-    def get_token_uuid(self, obj):
+    def _resolve_active_token(self, obj):
         if obj.is_replicated or obj.is_paused or obj.deleted_at is not None:
             return None
         from django.utils import timezone
         if obj.expiry_time and obj.expiry_time <= timezone.now():
             return None
-        from .qr_service import get_or_create_active_token
-        token = get_or_create_active_token(obj)
+        cache_attr = "_resolved_active_qr_token"
+        if not hasattr(obj, cache_attr):
+            from .qr_service import get_or_create_active_token
+            setattr(obj, cache_attr, get_or_create_active_token(obj))
+        return getattr(obj, cache_attr)
+
+    def get_token_uuid(self, obj):
+        token = self._resolve_active_token(obj)
         return str(token.token_uuid) if token else None
 
     def get_qr_code(self, obj):

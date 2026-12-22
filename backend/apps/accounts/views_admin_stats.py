@@ -13,8 +13,19 @@ from apps.attendance.models import AttendanceRecord, AttendanceSession
 from apps.courses.models import Course, Enrollment
 from apps.institutions.models import Department, Institution
 from shared.admin_scoping import scope_for_admin
+from shared.cache_utils import (
+    attach_etag_headers,
+    build_not_modified_response,
+    build_weak_etag,
+    get_epochs_many,
+    request_matches_etag,
+    safe_cache_get,
+    safe_cache_set,
+)
 
 User = get_user_model()
+ADMIN_STATS_CACHE_TTL = 45
+NOTIFICATIONS_CACHE_TTL = 20
 
 
 def _scoped_users_qs(user):
@@ -81,6 +92,22 @@ class AdminStatsView(APIView):
 
     def get(self, request):
         user = request.user
+        inst_id = getattr(user, "institution_id", None)
+        dept_id = getattr(user, "department_id", None)
+        scope_tag = "su" if user.is_superuser else f"i{inst_id or 0}_d{dept_id or 0}"
+        epoch_ns = ["admin:superuser", "admin:all"] if user.is_superuser else [f"admin:inst:{inst_id or 0}", "admin:all"]
+        epochs = get_epochs_many(epoch_ns)
+        epoch_sig = "_".join(str(epochs[ns]) for ns in epoch_ns)
+
+        cache_key = f"view:admin_stats:{scope_tag}:e{epoch_sig}"
+        etag = build_weak_etag(cache_key)
+        if request_matches_etag(request, etag):
+            return build_not_modified_response(etag)
+
+        cached_payload = safe_cache_get(cache_key)
+        if cached_payload is not None:
+            return attach_etag_headers(Response(cached_payload), etag)
+
         now = timezone.now()
         today = timezone.localdate()
 
@@ -333,7 +360,7 @@ class AdminStatsView(APIView):
         total_users = user_aggs["total_users"] or 0
         active_users = user_aggs["active_users"] or 0
 
-        return Response({
+        payload = {
             "counts": {
                 "total_users": total_users,
                 "students": user_aggs["students"] or 0,
@@ -356,7 +383,9 @@ class AdminStatsView(APIView):
                 "at_risk_students": len(at_risk_student_ids),
             },
             "recent_activity": recent_activity,
-        })
+        }
+        safe_cache_set(cache_key, payload, timeout=ADMIN_STATS_CACHE_TTL)
+        return attach_etag_headers(Response(payload), etag)
 
 
 class NotificationsView(APIView):
@@ -369,6 +398,19 @@ class NotificationsView(APIView):
 
     def get(self, request):
         user = request.user
+        inst_id = getattr(user, "institution_id", None)
+        if user.is_superuser:
+            notif_epochs = get_epochs_many(["admin:superuser", "admin:all"])
+            epoch_sig = f"{notif_epochs['admin:superuser']}_{notif_epochs['admin:all']}"
+        else:
+            notif_epochs = get_epochs_many([f"admin:inst:{inst_id or 0}", "admin:all"])
+            epoch_sig = f"{notif_epochs[f'admin:inst:{inst_id or 0}']}_{notif_epochs['admin:all']}"
+
+        cache_key = f"view:notifications:u{user.id}:{user.role}:e{epoch_sig}"
+        cached_payload = safe_cache_get(cache_key)
+        if cached_payload is not None:
+            return Response(cached_payload)
+
         now = timezone.now()
         items = []
 
@@ -466,7 +508,9 @@ class NotificationsView(APIView):
                                 "timestamp": now.isoformat(),
                             })
 
-        return Response({
+        payload = {
             "unread_count": len(items),
             "items": items,
-        })
+        }
+        safe_cache_set(cache_key, payload, timeout=NOTIFICATIONS_CACHE_TTL)
+        return Response(payload)

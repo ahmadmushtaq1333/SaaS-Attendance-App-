@@ -10,6 +10,7 @@ from apps.attendance.services.replication_service import (
     AttendanceReplicationService,
     ReplicationError,
 )
+from shared.cache_utils import invalidate_course_caches, invalidate_session_present_count
 
 
 class ReplicateAttendanceView(APIView):
@@ -65,8 +66,12 @@ class ReplicateAttendanceView(APIView):
                 http_status = status.HTTP_200_OK
             elif result.get("action_taken") == "merged":
                 http_status = status.HTTP_200_OK
+                invalidate_course_caches(parsed_course_id)
+                if result.get("target_session_id"):
+                    invalidate_session_present_count(result["target_session_id"])
             else:
                 http_status = status.HTTP_201_CREATED
+                invalidate_course_caches(parsed_course_id)
             return Response(result, status=http_status)
 
         except ReplicationError as exc:

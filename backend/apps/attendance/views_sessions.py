@@ -13,7 +13,17 @@ from apps.accounts.permissions import IsTeacher
 from apps.accounts.registration_number import derive_registration_number
 from apps.accounts.services.audit_service import AuditLogService
 from apps.courses.models import Course, CourseInstructor, Enrollment
+from shared.cache_utils import (
+    attach_etag_headers,
+    build_not_modified_response,
+    build_weak_etag,
+    get_epoch,
+    invalidate_course_caches,
+    invalidate_session_present_count,
+    request_matches_etag,
+)
 from .models import AttendanceRecord, AttendanceSession, QRToken
+from .qr_service import cache_qr_token, invalidate_session_qr_cache
 from .serializers import AttendanceSessionListSerializer, AttendanceSessionSerializer
 
 
@@ -77,13 +87,16 @@ class AttendanceSessionDetailView(APIView):
 
         if updated_fields:
             session.save(update_fields=updated_fields)
+            invalidate_session_qr_cache(session.id)
+            invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
             try:
                 from .services.websocket_service import broadcast_session_updated
                 broadcast_session_updated(session.id, ws_updates)
             except Exception:
                 pass
 
-        return Response(AttendanceSessionSerializer(session).data)
+        skip_image = request.query_params.get("lightweight", "0").lower() in ("1", "true")
+        return Response(AttendanceSessionSerializer(session, context={"lightweight": skip_image}).data)
 
     def delete(self, request, pk):
         session = self._get_session(request, pk)
@@ -97,6 +110,9 @@ class AttendanceSessionDetailView(APIView):
             session.expiry_time = now - timedelta(seconds=10)
         session.save(update_fields=["deleted_at", "expiry_time"])
         session.qr_tokens.filter(expiry_time__gt=now).update(expiry_time=now - timedelta(seconds=10))
+        invalidate_session_qr_cache(session.id)
+        invalidate_session_present_count(session.id)
+        invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
 
         AuditLogService.log(
             actor=request.user,
@@ -132,6 +148,9 @@ class AttendanceSessionRestoreView(APIView):
 
         session.deleted_at = None
         session.save(update_fields=["deleted_at"])
+        invalidate_session_qr_cache(session.id)
+        invalidate_session_present_count(session.id)
+        invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
 
         AuditLogService.log(
             actor=request.user,
@@ -160,6 +179,14 @@ class AttendanceSessionRosterView(APIView):
         ).first()
         if not session:
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        # Conditional ETag support: 0-byte 304 Not Modified on slow-3G roster safety polls
+        course_epoch = get_epoch(f"course:{session.course_id}")
+        roster_etag = build_weak_etag(
+            f"roster:{session.id}:{course_epoch}:{session.is_paused}:{session.topic}:{session.expiry_time.isoformat()}"
+        )
+        if request_matches_etag(request, roster_etag):
+            return build_not_modified_response(roster_etag)
 
         enrollments = list(
             Enrollment.objects.filter(course=session.course)
@@ -190,7 +217,7 @@ class AttendanceSessionRosterView(APIView):
                 "sync_status": rec.sync_status if rec else None,
             })
 
-        return Response({
+        resp = Response({
             "session_id": session.id,
             "course_id": session.course_id,
             "course_name": session.course.name,
@@ -202,6 +229,7 @@ class AttendanceSessionRosterView(APIView):
             "total_enrolled": len(students),
             "students": students,
         })
+        return attach_etag_headers(resp, roster_etag)
 
 
 class AttendanceSessionCreateView(APIView):
@@ -402,12 +430,15 @@ class AttendanceSessionCreateView(APIView):
                 topic=topic,
                 expiry_time=now + timedelta(minutes=duration_minutes),
             )
-            QRToken.objects.create(
+            initial_token = QRToken.objects.create(
                 session=session,
                 expiry_time=now + timedelta(seconds=10),
             )
 
-        serializer = AttendanceSessionSerializer(session)
+        cache_qr_token(initial_token, session, interval=10)
+        invalidate_course_caches(course.id, institution_id=course.institution_id)
+        skip_image = request.query_params.get("lightweight", "0").lower() in ("1", "true")
+        serializer = AttendanceSessionSerializer(session, context={"lightweight": skip_image})
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -490,6 +521,8 @@ class AttendanceSessionStopView(APIView):
         session.save(update_fields=["expiry_time"])
 
         session.qr_tokens.all().update(expiry_time=now - timedelta(seconds=10))
+        invalidate_session_qr_cache(session.id)
+        invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
 
         AuditLogService.log(
             actor=request.user,

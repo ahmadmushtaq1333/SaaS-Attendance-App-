@@ -57,6 +57,9 @@ export const clearAuthTokens = () => {
 
 const API = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "/api",
+  // 15s timeout prevents infinite spinners on congested 2G/3G campus networks
+  // and lets offline scan queuing trigger cleanly when the link drops.
+  timeout: 15000,
   // Always send cookies (HTTPOnly access_token + refresh_token) with every request
   withCredentials: true,
 });
@@ -94,6 +97,21 @@ API.interceptors.response.use(
 
     const status = error.response?.status;
     const url = originalRequest.url || "";
+    const method = (originalRequest.method || "get").toLowerCase();
+
+    // Slow-3G / Railway wake-up resilience: safely retry idempotent GET requests once
+    // on transient network drops, timeouts, or 502/503/504 gateway wake-up responses.
+    const isCanceled = error.code === "ERR_CANCELED" || error.name === "CanceledError" || error.name === "AbortError";
+    const isTransientNetworkError =
+      !isCanceled &&
+      (!error.response || error.code === "ECONNABORTED" || status === 502 || status === 503 || status === 504);
+
+    if (method === "get" && isTransientNetworkError && !originalRequest._netRetry) {
+      originalRequest._netRetry = true;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return API(originalRequest);
+    }
+
     const isRefreshEndpoint = url.includes("/auth/refresh/");
     const isAuthEndpoint =
       url.includes("/auth/login/") ||
@@ -142,7 +160,7 @@ API.interceptors.response.use(
         const res = await axios.post(
           `${import.meta.env.VITE_API_URL || "/api"}/auth/refresh/`,
           refresh ? { refresh } : {},
-          { withCredentials: true }
+          { withCredentials: true, timeout: 15000 }
         );
 
         const newAccess = res.data?.access;

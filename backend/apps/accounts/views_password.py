@@ -10,7 +10,7 @@ from .views_otp import generate_and_send_otp
 class RequestPasswordResetView(APIView):
     permission_classes = [AllowAny]
 
-    @simple_ratelimit(rate='5/m')
+    @simple_ratelimit(rate='5/m', key='ip+email')
     def post(self, request):
         email = request.data.get("email")
         if not email:
@@ -30,7 +30,7 @@ class RequestPasswordResetView(APIView):
 class ConfirmPasswordResetView(APIView):
     permission_classes = [AllowAny]
 
-    @simple_ratelimit(rate='10/m')
+    @simple_ratelimit(rate='10/m', key='ip+email')
     def post(self, request):
         email = request.data.get("email")
         code = request.data.get("code")
