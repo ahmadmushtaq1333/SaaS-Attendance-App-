@@ -95,9 +95,9 @@ export default function AttendanceTrendsPanel({ report }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Highlights */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
-        <div className="glass-b" style={{ padding: 16, borderRadius: 14, borderTop: "2px solid var(--cyan)" }}>
-          <div className="text-meta" style={{ fontSize: 11 }}>Course Average Rate</div>
-          <div style={{ fontSize: 26, fontWeight: 800, color: stats.avgRate >= 75 ? "var(--emerald)" : "var(--warning)", marginTop: 4 }}>
+        <div className="glass-a" style={{ padding: 16, borderRadius: 14 }}>
+          <div className="text-meta" style={{ fontSize: 11.5, fontWeight: 600 }}>Course Average Rate</div>
+          <div style={{ fontSize: 26, fontWeight: 700, color: stats.avgRate >= 75 ? "var(--emerald)" : "var(--warning)", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
             {stats.avgRate}%
           </div>
           <div className="text-meta" style={{ fontSize: 12, marginTop: 2 }}>
@@ -105,11 +105,11 @@ export default function AttendanceTrendsPanel({ report }) {
           </div>
         </div>
 
-        <div className="glass-b" style={{ padding: 16, borderRadius: 14, borderTop: "2px solid var(--tier-safe)" }}>
-          <div className="text-meta" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 5 }}>
-            <Award size={13} color="var(--tier-safe)" /> Best Attended Session
+        <div className="glass-a" style={{ padding: 16, borderRadius: 14 }}>
+          <div className="text-meta" style={{ fontSize: 11.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 5 }}>
+            <Award size={13} color="var(--emerald)" /> Best Attended Session
           </div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: "var(--tier-safe)", marginTop: 4 }}>
+          <div style={{ fontSize: 24, fontWeight: 700, color: "var(--emerald)", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
             {stats.best.rate}%
           </div>
           <div className="text-meta" style={{ fontSize: 12, marginTop: 2 }}>
@@ -117,11 +117,11 @@ export default function AttendanceTrendsPanel({ report }) {
           </div>
         </div>
 
-        <div className="glass-b" style={{ padding: 16, borderRadius: 14, borderTop: "2px solid var(--danger)" }}>
-          <div className="text-meta" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 5 }}>
+        <div className="glass-a" style={{ padding: 16, borderRadius: 14 }}>
+          <div className="text-meta" style={{ fontSize: 11.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 5 }}>
             <AlertCircle size={13} color="var(--danger)" /> Lowest Attendance
           </div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: "var(--danger)", marginTop: 4 }}>
+          <div style={{ fontSize: 24, fontWeight: 700, color: "var(--danger)", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
             {stats.lowest.rate}%
           </div>
           <div className="text-meta" style={{ fontSize: 12, marginTop: 2 }}>
@@ -135,7 +135,7 @@ export default function AttendanceTrendsPanel({ report }) {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-              <TrendingUp size={17} color="var(--cyan)" /> Attendance Rate by Session
+              <TrendingUp size={17} color="var(--emerald)" /> Attendance Rate by Session
             </h3>
             <p className="text-meta" style={{ margin: "2px 0 0", fontSize: 12 }}>
               Dashed line indicates the global 75% target
@@ -238,7 +238,7 @@ export default function AttendanceTrendsPanel({ report }) {
       {/* Weekday Breakdown */}
       <div className="glass-b panel-pad" style={{ borderRadius: 16 }}>
         <h3 style={{ margin: "0 0 14px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-          <Calendar size={16} color="var(--purple)" /> Attendance by Weekday
+          <Calendar size={16} color="var(--emerald)" /> Attendance by Weekday
         </h3>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 8 }}>
           {stats.weekdaySummary.map((day) => (

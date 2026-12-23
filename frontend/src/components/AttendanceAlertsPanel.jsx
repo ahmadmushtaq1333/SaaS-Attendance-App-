@@ -32,6 +32,7 @@ function formatRelativeTime(iso) {
 }
 
 export default function AttendanceAlertsPanel({
+  embedded = false,
   courses = [],
   selectedCourseId = "",
   onCourseSelect,
@@ -190,90 +191,85 @@ export default function AttendanceAlertsPanel({
   );
 
   return (
-    <div className="panel-pad glass-b" style={{ borderRadius: 16, display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* Header */}
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 14 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: "var(--tier-critical-bg)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <AlertTriangle size={22} color="var(--tier-critical)" />
+    <div className="panel-pad glass-a" style={{ borderRadius: 16, display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Header (compact when embedded inside Reports) */}
+      {!embedded && (
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ width: 44, height: 44, borderRadius: 12, background: "var(--tier-critical-bg)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <AlertTriangle size={22} color="var(--tier-critical)" />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Attendance Alerts</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+                Students below the global 75% threshold · 24h anti-spam cooldown active
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Attendance Alerts</h2>
-            <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
-              Students below the global 75% threshold · 24h anti-spam cooldown active
-            </p>
-          </div>
-        </div>
 
-        {courses.length > 0 && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <label htmlFor="alerts-course-select" className="text-meta" style={{ fontSize: 12 }}>Course:</label>
-            <select
-              id="alerts-course-select"
-              value={selectedCourseId}
-              onChange={(e) => onCourseSelect?.(e.target.value)}
-              className="form-input"
-              style={{ width: "auto", minWidth: 180, maxWidth: "100%", padding: "8px 12px", minHeight: 40 }}
-            >
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-
-      {/* Tier Summary Filter Chips */}
-      {!loading && !error && sortedDefaulters.length > 0 && (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }} role="group" aria-label="Filter alerts by tier">
-          <button
-            type="button"
-            onClick={() => setTierFilter("ALL")}
-            aria-pressed={tierFilter === "ALL"}
-            className={tierFilter === "ALL" ? "btn-primary" : "btn-secondary"}
-            style={{ padding: "7px 14px", fontSize: 12.5, minHeight: 38 }}
-          >
-            All At-Risk ({sortedDefaulters.length})
-          </button>
-          {["CRITICAL", "SEVERE", "WARNING"].map((key) => {
-            const cfg = RISK_TIERS[key];
-            const count = tierGroups[key].length;
-            if (count === 0) return null;
-            const isSelected = tierFilter === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTierFilter(key)}
-                aria-pressed={isSelected}
-                style={{
-                  padding: "7px 14px",
-                  fontSize: 12.5,
-                  minHeight: 38,
-                  borderRadius: 10,
-                  fontWeight: isSelected ? 700 : 600,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                  transition: "all 150ms ease",
-                  background: isSelected ? cfg.solidBg : cfg.bg,
-                  color: isSelected ? "#ffffff" : cfg.color,
-                  border: `1px solid ${isSelected ? cfg.solidBg : cfg.border}`,
-                  boxShadow: isSelected ? `0 4px 12px color-mix(in srgb, ${cfg.solidBg} 35%, transparent)` : "none",
-                }}
+          {courses.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <label htmlFor="alerts-course-select" className="text-meta" style={{ fontSize: 12 }}>Course:</label>
+              <select
+                id="alerts-course-select"
+                value={selectedCourseId}
+                onChange={(e) => onCourseSelect?.(e.target.value)}
+                className="form-input"
+                style={{ width: "auto", minWidth: 180, maxWidth: "100%", padding: "8px 12px", minHeight: 40 }}
               >
-                {cfg.shortLabel} ({count})
-              </button>
-            );
-          })}
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Borderline Quick-Clear Banner */}
+      {/* Tier Summary Hairline Segmented Filter */}
+      {!loading && !error && sortedDefaulters.length > 0 && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div className="quorum-segmented" role="group" aria-label="Filter alerts by tier">
+            <button
+              type="button"
+              onClick={() => setTierFilter("ALL")}
+              aria-pressed={tierFilter === "ALL"}
+              className={`quorum-seg-btn ${tierFilter === "ALL" ? "active" : ""}`}
+            >
+              <span className="quorum-seg-dot" style={{ background: "var(--danger)" }} />
+              All At-Risk ({sortedDefaulters.length})
+            </button>
+            {["CRITICAL", "SEVERE", "WARNING"].map((key) => {
+              const cfg = RISK_TIERS[key];
+              const count = tierGroups[key].length;
+              if (count === 0) return null;
+              const isSelected = tierFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTierFilter(key)}
+                  aria-pressed={isSelected}
+                  className={`quorum-seg-btn ${isSelected ? "active" : ""}`}
+                >
+                  <span className="quorum-seg-dot" style={{ background: cfg.dotColor || cfg.color }} />
+                  {cfg.shortLabel} ({count})
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-meta" style={{ fontSize: 12 }}>
+            24h anti-spam cooldown active
+          </span>
+        </div>
+      )}
+
+      {/* Calm Sapphire Borderline Quick-Clear Banner */}
       {!loading && !error && anyBorderlineInCourse && (
         <div
           className="glass-c"
           style={{
-            padding: "12px 14px",
+            padding: "10px 14px",
             borderRadius: 12,
             display: "flex",
             alignItems: "center",
@@ -283,22 +279,24 @@ export default function AttendanceAlertsPanel({
             border: "1px solid var(--tier-safe-border)",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: "var(--tier-safe)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--emerald)" }}>
               <ShieldCheck size={15} /> Borderline Quick-Clear
             </span>
-            {CLEARANCE_MARGIN_OPTIONS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setClearanceMargin(m)}
-                aria-pressed={clearanceMargin === m}
-                className={clearanceMargin === m ? "btn-primary" : "btn-secondary"}
-                style={{ padding: "4px 9px", fontSize: 11.5, borderRadius: 7, minHeight: 29 }}
-              >
-                {m}% ({75 - m}%+)
-              </button>
-            ))}
+            <div className="quorum-segmented" role="group" aria-label="Borderline margin">
+              {CLEARANCE_MARGIN_OPTIONS.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setClearanceMargin(m)}
+                  aria-pressed={clearanceMargin === m}
+                  className={`quorum-seg-btn ${clearanceMargin === m ? "active" : ""}`}
+                  style={{ padding: "4px 9px", fontSize: 11.5 }}
+                >
+                  {m}% ({75 - m}%+)
+                </button>
+              ))}
+            </div>
           </div>
           {borderlineStudents.length > 0 && (
             <button
@@ -405,7 +403,7 @@ export default function AttendanceAlertsPanel({
                             <span style={{ fontWeight: 700, fontSize: 13.5, color: "var(--text-primary)" }}>
                               {getStudentDisplayName(std)}
                             </span>
-                            <span style={{ fontSize: 12, fontFamily: "monospace", color: "var(--cyan)", fontWeight: 600 }}>
+                            <span style={{ fontSize: 12, fontFamily: "monospace", color: "var(--text-muted)", fontWeight: 600 }}>
                               {getStudentRegNo(std)}
                             </span>
                             <ChevronRight size={13} color="var(--text-muted)" />

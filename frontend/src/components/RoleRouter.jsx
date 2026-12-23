@@ -12,6 +12,8 @@ export default function RoleRouter({
   teacherRoute,
   teacherPaletteOpen,
   setTeacherPaletteOpen,
+  teacherActivityOpen,
+  setTeacherActivityOpen,
   onSyncTeacherLiveMeta,
   adminTabRequest,
   onConsumeAdminTabRequest,
@@ -65,6 +67,8 @@ export default function RoleRouter({
           route={teacherRoute}
           paletteOpen={teacherPaletteOpen}
           setPaletteOpen={setTeacherPaletteOpen}
+          activityOpen={teacherActivityOpen}
+          setActivityOpen={setTeacherActivityOpen}
           onSyncLiveBadge={onSyncTeacherLiveMeta}
         />
       </Suspense>

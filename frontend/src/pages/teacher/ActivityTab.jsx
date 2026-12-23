@@ -6,7 +6,7 @@ import { SkeletonTable } from "../../components/ui/Skeleton";
 import { useToast } from "../../components/ui/ToastProvider";
 import { teacherCache } from "../../utils/teacherCache";
 
-export default function ActivityTab({ onSessionRestored }) {
+export default function ActivityTab({ embedded = false, onSessionRestored }) {
   const toast = useToast();
   const [items, setItems] = useState(() => teacherCache.activity || []);
   const [loading, setLoading] = useState(!teacherCache.activity);
@@ -49,23 +49,39 @@ export default function ActivityTab({ onSessionRestored }) {
   };
 
   return (
-    <div className="panel-pad glass-b" style={{ borderRadius: 16, display: "flex", flexDirection: "column", gap: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(129,140,248,0.14)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <Activity size={22} color="var(--cyan)" />
-          </div>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Activity &amp; Recovery Log</h2>
-            <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
-              Your recent overrides, warning dispatches, and deleted session recovery
-            </p>
-          </div>
+    <div
+      className={embedded ? "" : "panel-pad glass-b"}
+      style={{
+        borderRadius: embedded ? 0 : 16,
+        display: "flex",
+        flexDirection: "column",
+        gap: 14,
+      }}
+    >
+      {embedded ? (
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button type="button" onClick={fetchActivity} className="btn-secondary" style={{ padding: "6px 11px", fontSize: 12 }}>
+            <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Refresh
+          </button>
         </div>
-        <button type="button" onClick={fetchActivity} className="btn-secondary" style={{ padding: "8px 12px", fontSize: 12.5 }}>
-          <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
-        </button>
-      </div>
+      ) : (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ width: 44, height: 44, borderRadius: 12, background: "var(--emerald-dim)", border: "1px solid var(--tier-safe-border)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Activity size={22} color="var(--emerald)" />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Activity &amp; Recovery Log</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+                Your recent overrides, warning dispatches, and deleted session recovery
+              </p>
+            </div>
+          </div>
+          <button type="button" onClick={fetchActivity} className="btn-secondary" style={{ padding: "8px 12px", fontSize: 12.5 }}>
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
+          </button>
+        </div>
+      )}
 
       {error ? (
         <div className="alert alert-danger" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

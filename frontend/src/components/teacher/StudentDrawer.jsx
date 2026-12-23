@@ -194,7 +194,7 @@ export default function StudentDrawer({
           {/* Header */}
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--cyan)", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--emerald)", textTransform: "uppercase", letterSpacing: "0.6px" }}>
                 Student 360 · {profile?.course_name || "Course"}
               </div>
               <h2 style={{ margin: "4px 0 2px", fontSize: 19, fontWeight: 800, color: "var(--text-primary)", wordBreak: "break-word" }}>

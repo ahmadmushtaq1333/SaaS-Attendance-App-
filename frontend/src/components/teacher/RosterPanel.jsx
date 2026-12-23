@@ -68,7 +68,7 @@ export default function RosterPanel({
       {/* Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Users size={17} color="var(--cyan)" />
+          <Users size={17} color="var(--emerald)" />
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Live Class Roster</h3>
           <span className="badge badge-good" style={{ fontSize: 11 }}>
             {presentCount} / {students.length}
@@ -164,11 +164,11 @@ export default function RosterPanel({
           />
         </div>
 
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }} role="group" aria-label="Filter roster by status">
+        <div className="quorum-segmented" role="group" aria-label="Filter roster by status">
           {[
-            { id: "all", label: `All (${students.length})`, color: null },
-            { id: "present", label: `Present (${presentCount})`, color: "var(--tier-safe)", solidBg: "#047857", bg: "var(--tier-safe-bg)", border: "var(--tier-safe-border)" },
-            { id: "absent", label: `Absent (${absentCount})`, color: "var(--danger)", solidBg: "#DC2626", bg: "var(--tier-critical-bg)", border: "var(--tier-critical-border)" },
+            { id: "all", label: `All (${students.length})`, dot: "var(--emerald)" },
+            { id: "present", label: `Present (${presentCount})`, dot: "var(--emerald)" },
+            { id: "absent", label: `Absent (${absentCount})`, dot: "var(--danger)" },
           ].map((chip) => {
             const active = filter === chip.id;
             return (
@@ -177,31 +177,9 @@ export default function RosterPanel({
                 type="button"
                 onClick={() => setFilter(chip.id)}
                 aria-pressed={active}
-                className={active && !chip.color ? "btn-primary" : ""}
-                style={{
-                  padding: "6px 12px",
-                  fontSize: 12,
-                  minHeight: 38,
-                  borderRadius: 9,
-                  fontWeight: active ? 700 : 600,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                  transition: "all 150ms ease",
-                  ...(chip.color
-                    ? {
-                        background: active ? chip.solidBg : chip.bg,
-                        color: active ? "#ffffff" : chip.color,
-                        border: `1px solid ${active ? chip.solidBg : chip.border}`,
-                      }
-                    : !active
-                    ? {
-                        background: "var(--glass-c)",
-                        color: "var(--text-secondary)",
-                        border: "1px solid var(--glass-border)",
-                      }
-                    : {}),
-                }}
+                className={`quorum-seg-btn ${active ? "active" : ""}`}
               >
+                <span className="quorum-seg-dot" style={{ background: chip.dot }} />
                 {chip.label}
               </button>
             );

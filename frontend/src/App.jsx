@@ -3,7 +3,7 @@ import Login from "./pages/Login";
 import API, { clearAuthTokens } from "./services/api";
 import {
   LogOut, Bell, Settings, Activity, BarChart2, Home, Sun, Moon,
-  Zap, BookOpen, AlertTriangle, History, Command
+  Zap, BookOpen, Clock, Command
 } from "lucide-react";
 import RoleRouter from "./components/RoleRouter";
 import { AUTH_EVENTS } from "./constants/events";
@@ -13,6 +13,7 @@ import { SkeletonPage } from "./components/ui/Skeleton";
 import NotificationsPopover from "./components/NotificationsPopover";
 import SettingsDrawer from "./components/SettingsDrawer";
 import { useTeacherRoute } from "./hooks/useTeacherRoute";
+import { isLegacyActivityPath } from "./utils/teacherRouteUtils";
 import { parseUTCDate } from "./utils/date";
 import { clearTeacherCache } from "./utils/teacherCache";
 import { readScanTokenFromLocation } from "./utils/qrToken";
@@ -91,6 +92,9 @@ function AppShell() {
   const teacherRoute = useTeacherRoute();
   const { reset: resetTeacherRoute } = teacherRoute;
   const [teacherPaletteOpen, setTeacherPaletteOpen] = useState(false);
+  const [teacherActivityOpen, setTeacherActivityOpen] = useState(() =>
+    typeof window !== "undefined" ? isLegacyActivityPath(window.location.pathname) : false
+  );
   const [teacherLiveMeta, setTeacherLiveMeta] = useState({
     hasLive: false,
     expiryTime: null,
@@ -135,6 +139,8 @@ function AppShell() {
       clearAuthTokens();
       clearTeacherCache();
       resetTeacherRoute();
+      setTeacherActivityOpen(false);
+      setTeacherPaletteOpen(false);
       setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
       setUser(null);
       setLoading(false);
@@ -161,6 +167,8 @@ function AppShell() {
     clearAuthTokens();
     clearTeacherCache();
     teacherRoute.reset();
+    setTeacherActivityOpen(false);
+    setTeacherPaletteOpen(false);
     setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
     setUser(null);
   };
@@ -174,7 +182,7 @@ function AppShell() {
   const isTeacher = Boolean(user && user.role === "teacher");
 
   const teacherLinks = [
-    { id: "overview", label: "Overview", icon: <Home size={14} /> },
+    { id: "overview", label: "Home", icon: <Home size={14} /> },
     {
       id: "live",
       label: "Live",
@@ -183,27 +191,23 @@ function AppShell() {
     },
     { id: "courses", label: "Courses", icon: <BookOpen size={14} /> },
     {
-      id: "alerts",
-      label: "Alerts",
-      icon: <AlertTriangle size={14} />,
+      id: "reports",
+      label: "Reports",
+      icon: <BarChart2 size={14} />,
       badge: teacherLiveMeta.atRiskCount > 0 ? (
         <span
           className="badge badge-defaulter"
           style={{ fontSize: 10, padding: "1px 6px" }}
+          title={`${teacherLiveMeta.atRiskCount} student(s) below 75%`}
         >
           {teacherLiveMeta.atRiskCount}
         </span>
       ) : null,
     },
-    { id: "history", label: "History", icon: <History size={14} /> },
-    { id: "reports", label: "Reports", icon: <BarChart2 size={14} /> },
-    { id: "activity", label: "Activity", icon: <Activity size={14} /> },
   ];
 
-  // Keep mobile bottom nav <= 5 items per UX guidelines
-  const mobileTeacherLinks = teacherLinks.filter((l) =>
-    ["overview", "live", "courses", "alerts", "reports"].includes(l.id)
-  );
+  // Clean 4-item mobile bottom nav matches desktop tabs 1:1
+  const mobileTeacherLinks = teacherLinks;
   const studentLinks = [{ id: "dashboard", label: "Dashboard", icon: <Home size={14} /> }];
 
   const navLinks = !user ? [] : isTeacher ? teacherLinks : studentLinks;
@@ -216,6 +220,12 @@ function AppShell() {
     } else if (isTeacher) {
       if (String(item.id || "").startsWith("teacher-live")) {
         teacherRoute.navigate({ tab: "live" });
+      } else if (item.target_tab === "activity") {
+        setTeacherActivityOpen(true);
+      } else if (item.target_tab === "alerts") {
+        teacherRoute.navigate({ tab: "reports", reportView: "alerts" });
+      } else if (item.target_tab === "history") {
+        teacherRoute.navigate({ tab: "reports", reportView: "sessions" });
       } else if (item.target_tab) {
         teacherRoute.navigate({ tab: item.target_tab });
       } else {
@@ -260,6 +270,8 @@ function AppShell() {
           onLoginSuccess={(loggedInUser) => {
             clearTeacherCache();
             teacherRoute.reset();
+            setTeacherActivityOpen(false);
+            setTeacherPaletteOpen(false);
             setTeacherLiveMeta({ hasLive: false, expiryTime: null, atRiskCount: 0 });
             setPendingNativeScan((prev) =>
               prev?.tokenUuid ? { ...prev, fromLogin: true } : null
@@ -295,13 +307,12 @@ function AppShell() {
               <div
                 className="nav-logo"
                 style={{
-                  background: "linear-gradient(135deg, var(--emerald), var(--cyan))",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                 }}
               >
-                <Activity size={15} color="#07111F" strokeWidth={2.5} />
+                <Activity size={15} color={lightMode ? "#FFFFFF" : "#060B18"} strokeWidth={2.5} />
               </div>
               <span className="nav-title">Quorum</span>
             </div>
@@ -331,17 +342,28 @@ function AppShell() {
 
             <div className="nav-actions" style={{ position: "relative" }}>
               {isTeacher && (
-                <button
-                  type="button"
-                  className="nav-icon-btn desktop-only"
-                  onClick={() => setTeacherPaletteOpen(true)}
-                  title="Quick Command Palette (Ctrl+K / Cmd+K)"
-                  aria-label="Open command palette"
-                  style={{ width: "auto", padding: "0 10px", gap: 5, fontSize: 11.5 }}
-                >
-                  <Command size={13} />
-                  <span>⌘K</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="nav-icon-btn desktop-only"
+                    onClick={() => setTeacherPaletteOpen(true)}
+                    title="Quick Command Palette (Ctrl+K / Cmd+K)"
+                    aria-label="Open command palette"
+                    style={{ width: "auto", padding: "0 10px", gap: 5, fontSize: 11.5 }}
+                  >
+                    <Command size={13} />
+                    <span>⌘K</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-icon-btn"
+                    onClick={() => setTeacherActivityOpen(true)}
+                    title="Activity & Recovery Log"
+                    aria-label="Open activity and recovery log"
+                  >
+                    <Clock size={15} />
+                  </button>
+                </>
               )}
 
               <button
@@ -408,9 +430,8 @@ function AppShell() {
               </div>
 
               <button
-                className="btn-danger btn-logout"
+                className="btn-logout-ghost btn-logout"
                 onClick={handleLogout}
-                style={{ padding: "8px 12px", fontSize: 13 }}
                 title="Logout"
               >
                 <LogOut size={14} />
@@ -465,6 +486,8 @@ function AppShell() {
               teacherRoute={teacherRoute}
               teacherPaletteOpen={teacherPaletteOpen}
               setTeacherPaletteOpen={setTeacherPaletteOpen}
+              teacherActivityOpen={teacherActivityOpen}
+              setTeacherActivityOpen={setTeacherActivityOpen}
               onSyncTeacherLiveMeta={setTeacherLiveMeta}
               adminTabRequest={adminTabRequest}
               onConsumeAdminTabRequest={() => setAdminTabRequest(null)}
@@ -488,6 +511,8 @@ function AppShell() {
               teacherRoute={teacherRoute}
               teacherPaletteOpen={teacherPaletteOpen}
               setTeacherPaletteOpen={setTeacherPaletteOpen}
+              teacherActivityOpen={teacherActivityOpen}
+              setTeacherActivityOpen={setTeacherActivityOpen}
               onSyncTeacherLiveMeta={setTeacherLiveMeta}
               adminTabRequest={adminTabRequest}
               onConsumeAdminTabRequest={() => setAdminTabRequest(null)}

@@ -1,13 +1,16 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import API from "../services/api";
 import {
-  ArrowLeft, AlertTriangle, FileSpreadsheet, Sliders, Users, TrendingUp,
-  Search, ArrowUpDown, ChevronRight, RefreshCw, BookOpen, ShieldCheck, RotateCcw
+  AlertTriangle, FileSpreadsheet, Sliders, Users, Calendar,
+  Search, ArrowUpDown, ChevronRight, ChevronDown, RefreshCw, BookOpen,
+  ShieldCheck, RotateCcw, List, X
 } from "lucide-react";
 import SessionOverridePanel from "../components/SessionOverridePanel";
+import AttendanceAlertsPanel from "../components/AttendanceAlertsPanel";
+import HistoryTab from "./teacher/HistoryTab";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import { SkeletonPage } from "../components/ui/Skeleton";
-import { FadeSwitch } from "../components/ui/AnimatedPresence";
+import AnimatedPresence, { FadeSwitch } from "../components/ui/AnimatedPresence";
 import { useToast } from "../components/ui/ToastProvider";
 import TierBadge from "../components/teacher/TierBadge";
 import BorderlineClearanceModal from "../components/teacher/BorderlineClearanceModal";
@@ -17,7 +20,6 @@ import StudentDrawer from "../components/teacher/StudentDrawer";
 import { compareStudentsByRegNo, getStudentDisplayName, getStudentRegNo } from "../utils/studentSort";
 import {
   getTierForPercentage,
-  RISK_TIERS,
   CLEARANCE_MARGIN_OPTIONS,
   DEFAULT_CLEARANCE_MARGIN,
   isBorderlineWithinMargin,
@@ -26,6 +28,12 @@ import { formatLocalDate } from "../utils/date";
 import { teacherCache } from "../utils/teacherCache";
 import { reconcileSelectedCourseId } from "../utils/teacherRouteUtils";
 
+function normalizeViewKey(v) {
+  if (v === "override") return "sessions";
+  if (v === "alerts" || v === "sessions" || v === "trends") return v;
+  return "summary";
+}
+
 export default function Reports({
   user = null,
   courses: propCourses = null,
@@ -33,9 +41,11 @@ export default function Reports({
   courseId: initialCourseId,
   initialReportView = "summary",
   initialSessionId = null,
+  refreshNonce = 0,
   onRouteSync = null,
   onOpenStudent = null,
-  onBack,
+  onUpdateTopic = null,
+  onDataMutated = null,
 }) {
   const toast = useToast();
   const hasExternalCourses = Array.isArray(propCourses);
@@ -73,13 +83,16 @@ export default function Reports({
   const [sessionAttendance, setSessionAttendance] = useState([]);
   const [loading, setLoading] = useState(!initialCachedReport);
   const [error, setError] = useState("");
-  const [activeReportView, setActiveReportView] = useState(initialReportView || "summary");
+  const [activeReportView, setActiveReportView] = useState(() => normalizeViewKey(initialReportView));
+  const [sessionsMode, setSessionsMode] = useState(() => (initialSessionId ? "override" : "override"));
   const requestSeqRef = useRef(0);
   const abortControllerRef = useRef(null);
 
-  // Date range filter (F8)
+  // Date range popover state
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [dateMenuOpen, setDateMenuOpen] = useState(false);
+  const datePopoverRef = useRef(null);
 
   // Summary roster search/filter/sort
   const [studentSearch, setStudentSearch] = useState("");
@@ -96,7 +109,26 @@ export default function Reports({
   // Standalone StudentDrawer fallback if Reports is rendered without TeacherConsole's drawer handler
   const [localDrawer, setLocalDrawer] = useState({ open: false, studentId: null });
 
-  // Only sync external route courseId changes (never bounce back internal dropdown changes)
+  // Close date popover on outside click or ESC
+  useEffect(() => {
+    if (!dateMenuOpen) return;
+    const onPointerDown = (e) => {
+      if (datePopoverRef.current && !datePopoverRef.current.contains(e.target)) {
+        setDateMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setDateMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dateMenuOpen]);
+
+  // Sync external route changes
   useEffect(() => {
     if (initialCourseId) {
       setActiveCourseId(String(initialCourseId));
@@ -105,13 +137,14 @@ export default function Reports({
 
   useEffect(() => {
     if (initialReportView) {
-      setActiveReportView(initialReportView);
+      setActiveReportView(normalizeViewKey(initialReportView));
     }
   }, [initialReportView]);
 
   useEffect(() => {
     if (initialSessionId) {
       setSelectedSessionId(Number(initialSessionId));
+      setSessionsMode("override");
     }
   }, [initialSessionId]);
 
@@ -139,7 +172,7 @@ export default function Reports({
     };
   }, [hasExternalCourses]);
 
-  // Reconcile activeCourseId against the authenticated teacher's assigned courses
+  // Reconcile activeCourseId against the authenticated teacher's assigned courses (security invariant)
   useEffect(() => {
     if (effectiveCoursesLoading) return;
     const validId = reconcileSelectedCourseId(activeCourseId, courses);
@@ -241,6 +274,13 @@ export default function Reports({
     };
   }, [fetchReports]);
 
+  // Silent background refresh when parent drawers (StudentDrawer / ActivityDrawer) mutate attendance
+  useEffect(() => {
+    if (refreshNonce > 0) {
+      fetchReports({ silent: true });
+    }
+  }, [refreshNonce, fetchReports]);
+
   useEffect(() => {
     if (!selectedSessionId || !report) return;
     const key = String(selectedSessionId);
@@ -254,7 +294,6 @@ export default function Reports({
   const [bulkLoading, setBulkLoading] = useState(false);
   const [bulkError, setBulkError] = useState("");
 
-  // Fix B5: Silent background refresh so SessionOverridePanel never flickers or loses selection
   const toggleAttendance = async (studentId, currentStatus) => {
     if (!selectedSessionId) return;
     const prev = sessionAttendance;
@@ -269,6 +308,7 @@ export default function Reports({
       });
       teacherCache.history.clear();
       await fetchReports({ silent: true });
+      onDataMutated?.();
     } catch {
       setSessionAttendance(prev);
       toast.error("Failed to override attendance status.");
@@ -293,6 +333,7 @@ export default function Reports({
       });
       teacherCache.history.clear();
       await fetchReports({ silent: true });
+      onDataMutated?.();
       toast.success(`Updated ${studentIds.length} student(s).`);
     } catch (err) {
       setSessionAttendance(previousAttendance);
@@ -309,6 +350,7 @@ export default function Reports({
       teacherCache.reports.clear();
       toast.success("Session restored.");
       await fetchReports({ silent: true });
+      onDataMutated?.();
     } catch {
       toast.error("Failed to restore session.");
     }
@@ -325,6 +367,7 @@ export default function Reports({
       setConfirmDeleteOpen(false);
       setSelectedSessionId("");
       await fetchReports({ silent: true });
+      onDataMutated?.();
       toast.info("Session moved to trash.", 10000, {
         label: "Undo",
         onClick: () => handleUndoDelete(idToDelete),
@@ -342,11 +385,12 @@ export default function Reports({
   };
 
   const handleSubTabChange = (nextView) => {
-    setActiveReportView(nextView);
+    const normalized = normalizeViewKey(nextView);
+    setActiveReportView(normalized);
     onRouteSync?.({
       courseId: activeCourseId ? Number(activeCourseId) : null,
-      reportView: nextView,
-      sessionId: nextView === "override" && selectedSessionId ? Number(selectedSessionId) : null,
+      reportView: normalized,
+      sessionId: normalized === "sessions" && selectedSessionId ? Number(selectedSessionId) : null,
     });
   };
 
@@ -381,12 +425,30 @@ export default function Reports({
       toast.success(`Clearance revoked for ${getStudentDisplayName(revokeTarget)}.`);
       setRevokeTarget(null);
       await fetchReports({ silent: true });
+      onDataMutated?.();
     } catch (err) {
       toast.error(err.response?.data?.error || "Failed to revoke clearance.");
     } finally {
       setRevoking(false);
     }
   };
+
+  const tierCounts = useMemo(() => {
+    const counts = { ALL: 0, SAFE: 0, CLEARED: 0, WARNING: 0, SEVERE: 0, CRITICAL: 0 };
+    for (const st of report?.students || []) {
+      counts.ALL += 1;
+      const key = getTierForPercentage(st.attendance_percentage, st.is_cleared).key;
+      if (counts[key] !== undefined) counts[key] += 1;
+    }
+    return counts;
+  }, [report?.students]);
+
+  const classAverage = useMemo(() => {
+    const list = report?.students || [];
+    if (list.length === 0) return null;
+    const sum = list.reduce((acc, st) => acc + (Number(st.attendance_percentage) || 0), 0);
+    return Math.round((sum / list.length) * 10) / 10;
+  }, [report?.students]);
 
   const filteredSummaryStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -395,6 +457,9 @@ export default function Reports({
         if (!isBorderlineWithinMargin(st, clearanceMargin, report?.total_sessions || 0)) return false;
       } else if (tierFilter === "CLEARED") {
         if (!st.is_cleared) return false;
+      } else if (tierFilter === "CRITICAL_GROUP") {
+        const tierKey = getTierForPercentage(st.attendance_percentage, st.is_cleared).key;
+        if (tierKey !== "CRITICAL" && tierKey !== "SEVERE") return false;
       } else if (tierFilter !== "ALL") {
         const tierKey = getTierForPercentage(st.attendance_percentage, st.is_cleared).key;
         if (tierKey !== tierFilter) return false;
@@ -419,8 +484,16 @@ export default function Reports({
     return [...list].sort(compareStudentsByRegNo);
   }, [report?.students, report?.total_sessions, studentSearch, tierFilter, sortBy, clearanceMargin]);
 
+  const hasDateFilter = Boolean(dateFrom || dateTo);
+  const dateLabel = hasDateFilter
+    ? `${dateFrom || "Start"} → ${dateTo || "Now"}`
+    : "All Dates";
+  const totalEnrolled = report?.students?.length || 0;
+  const atRiskTotal = report?.defaulters_list?.length || 0;
+  const onTrackCount = Math.max(0, totalEnrolled - atRiskTotal);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <ConfirmModal
         open={confirmDeleteOpen}
         title="Delete Attendance Session?"
@@ -454,6 +527,7 @@ export default function Reports({
         onCleared={() => {
           teacherCache.reports.clear();
           fetchReports({ silent: true });
+          onDataMutated?.();
         }}
       />
 
@@ -477,97 +551,265 @@ export default function Reports({
         />
       )}
 
-      {/* Header */}
-      <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          {onBack && (
-            <button type="button" onClick={onBack} className="btn-secondary" style={{ padding: "8px 14px" }}>
-              <ArrowLeft size={15} /> Overview
-            </button>
-          )}
-          <div>
-            <h1 style={{ margin: 0, fontSize: 22 }}>
-              {report ? report.course_name : "Course Reports"}
-            </h1>
-            <p className="text-meta" style={{ marginTop: 2 }}>
+      {/* Layer 1: Unified Bento Course Hero + Inline 3-Column Metrics (Student-UI DNA) */}
+      <section className="glass-a no-print" style={{ padding: "18px 22px", borderRadius: 18, display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+            {courses.length > 1 ? (
+              <div className="quorum-course-select-wrap">
+                <select
+                  id="course-select"
+                  aria-label="Select course"
+                  className="quorum-course-select"
+                  value={activeCourseId}
+                  onChange={(e) => handleCourseChange(e.target.value)}
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: "absolute",
+                    right: 6,
+                    pointerEvents: "none",
+                    width: 24,
+                    height: 24,
+                    borderRadius: 7,
+                    background: "var(--emerald-dim)",
+                    border: "1px solid var(--tier-safe-border)",
+                    color: "var(--emerald)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <ChevronDown size={14} />
+                </span>
+              </div>
+            ) : (
+              <h1 style={{ margin: 0, fontSize: 21, fontWeight: 700, letterSpacing: "-0.025em" }}>
+                {report?.course_name || courses[0]?.name || "Course Reports"}
+              </h1>
+            )}
+            <p className="text-meta" style={{ margin: "3px 0 0", fontSize: 12.5 }}>
               {report?.institution_name ? `${report.institution_name} · ` : ""}
               {report?.department_name ? `${report.department_name} · ` : ""}
-              Attendance analytics &amp; management
+              {report?.semester_name ? `${report.semester_name}` : "Attendance analytics & management"}
             </p>
+          </div>
+
+          {/* Compact Action Controls: Date Popover + Refresh + Export */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div ref={datePopoverRef} style={{ position: "relative" }}>
+              <button
+                type="button"
+                onClick={() => setDateMenuOpen((o) => !o)}
+                aria-expanded={dateMenuOpen}
+                className="btn-secondary teacher-touch-btn"
+                style={{
+                  padding: "7px 12px",
+                  fontSize: 12.5,
+                  borderColor: hasDateFilter ? "var(--tier-safe-border)" : undefined,
+                  color: hasDateFilter ? "var(--emerald)" : undefined,
+                }}
+              >
+                <Calendar size={14} />
+                <span>{dateLabel}</span>
+              </button>
+
+              <AnimatedPresence
+                show={dateMenuOpen}
+                duration={180}
+                enterClass="ui-popover-in"
+                exitClass="ui-popover-out"
+                className="quorum-date-popover"
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary)" }}>
+                    Filter by Date Range
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDateMenuOpen(false)}
+                    aria-label="Close date filter"
+                    style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", padding: 2 }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                <div>
+                  <label htmlFor="report-date-from" className="text-meta" style={{ fontSize: 11.5, marginBottom: 4 }}>
+                    From
+                  </label>
+                  <input
+                    id="report-date-from"
+                    type="date"
+                    className="form-input"
+                    value={dateFrom}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                    style={{ fontSize: 13, minHeight: 38 }}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="report-date-to" className="text-meta" style={{ fontSize: 11.5, marginBottom: 4 }}>
+                    To
+                  </label>
+                  <input
+                    id="report-date-to"
+                    type="date"
+                    className="form-input"
+                    value={dateTo}
+                    onChange={(e) => setDateTo(e.target.value)}
+                    style={{ fontSize: 13, minHeight: 38 }}
+                  />
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, paddingTop: 4 }}>
+                  <button
+                    type="button"
+                    disabled={!hasDateFilter}
+                    onClick={() => {
+                      setDateFrom("");
+                      setDateTo("");
+                      setDateMenuOpen(false);
+                    }}
+                    className="btn-secondary"
+                    style={{ padding: "6px 12px", fontSize: 12 }}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDateMenuOpen(false)}
+                    className="btn-primary"
+                    style={{ padding: "6px 14px", fontSize: 12 }}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </AnimatedPresence>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => fetchReports()}
+              aria-label="Refresh report"
+              title="Refresh report"
+              className="btn-secondary teacher-touch-btn"
+              style={{ padding: "7px 10px" }}
+            >
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExportOpen(true)}
+              className="btn-primary teacher-touch-btn"
+              disabled={loading || !report}
+              style={{ padding: "8px 15px", fontSize: 13, gap: 7 }}
+            >
+              <FileSpreadsheet size={15} /> Export / Print
+            </button>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {courses.length > 0 && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <label htmlFor="course-select" className="text-meta" style={{ whiteSpace: "nowrap" }}>Course:</label>
-              <select
-                id="course-select"
-                className="form-input"
-                value={activeCourseId}
-                onChange={(e) => handleCourseChange(e.target.value)}
-                style={{ width: "auto", minWidth: 160, maxWidth: "100%", padding: "7px 32px 7px 12px", minHeight: 40 }}
-              >
-                {courses.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+        {/* Inline 3-Column Hairline Metrics Strip */}
+        {report && !loading && (
+          <div className="quorum-bento-metrics">
+            <div className="quorum-bento-metric">
+              <div>
+                <div className="text-meta" style={{ fontSize: 11.5, fontWeight: 600 }}>Sessions Held</div>
+                <div style={{ fontSize: 24, fontWeight: 700, color: "var(--text-primary)", marginTop: 2, letterSpacing: "-0.03em" }}>
+                  {report.total_sessions || 0}
+                </div>
+              </div>
+              {classAverage !== null && (
+                <span
+                  className="badge"
+                  style={{
+                    background: "var(--emerald-dim)",
+                    color: "var(--emerald)",
+                    border: "1px solid var(--tier-safe-border)",
+                    fontSize: 11.5,
+                  }}
+                >
+                  {classAverage.toFixed(1)}% avg
+                </span>
+              )}
             </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setExportOpen(true)}
-            className="btn-primary teacher-touch-btn"
-            disabled={loading || !report}
-            style={{ gap: 8 }}
-          >
-            <FileSpreadsheet size={15} /> Export / Print
-          </button>
-        </div>
-      </div>
 
-      {/* Date Range Filter Bar */}
-      <div className="no-print glass-c" style={{ display: "flex", flexWrap: "wrap", gap: 10, padding: "10px 14px", borderRadius: 12, alignItems: "center" }}>
-        <span className="text-meta" style={{ fontSize: 12, fontWeight: 600 }}>Date Range:</span>
-        <input
-          type="date"
-          aria-label="Filter report from date"
-          className="form-input"
-          value={dateFrom}
-          onChange={(e) => setDateFrom(e.target.value)}
-          style={{ width: 150, fontSize: 12.5, minHeight: 36 }}
-        />
-        <span className="text-meta" style={{ fontSize: 12 }}>to</span>
-        <input
-          type="date"
-          aria-label="Filter report to date"
-          className="form-input"
-          value={dateTo}
-          onChange={(e) => setDateTo(e.target.value)}
-          style={{ width: 150, fontSize: 12.5, minHeight: 36 }}
-        />
-        {(dateFrom || dateTo) && (
-          <button
-            type="button"
-            onClick={() => {
-              setDateFrom("");
-              setDateTo("");
-            }}
-            className="btn-secondary"
-            style={{ padding: "5px 10px", fontSize: 12 }}
-          >
-            Reset Dates
-          </button>
+            <div className="quorum-bento-metric">
+              <div>
+                <div className="text-meta" style={{ fontSize: 11.5, fontWeight: 600 }}>Students Enrolled</div>
+                <div style={{ fontSize: 24, fontWeight: 700, color: "var(--emerald)", marginTop: 2, letterSpacing: "-0.03em" }}>
+                  {totalEnrolled}
+                </div>
+              </div>
+              <span
+                className="badge"
+                style={{
+                  background: "var(--emerald-dim)",
+                  color: "var(--emerald)",
+                  border: "1px solid var(--tier-safe-border)",
+                  fontSize: 11.5,
+                }}
+              >
+                {onTrackCount} at 75%+{(report.cleared_count || 0) > 0 ? ` · ${report.cleared_count} cleared` : ""}
+              </span>
+            </div>
+
+            <div className="quorum-bento-metric">
+              <div>
+                <div className="text-meta" style={{ fontSize: 11.5, fontWeight: 600 }}>At-Risk (&lt;75%)</div>
+                <div
+                  style={{
+                    fontSize: 24,
+                    fontWeight: 700,
+                    color: atRiskTotal > 0 ? "var(--danger)" : "var(--emerald)",
+                    marginTop: 2,
+                    letterSpacing: "-0.03em",
+                  }}
+                >
+                  {atRiskTotal}
+                </div>
+              </div>
+              {atRiskTotal > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => handleSubTabChange("alerts")}
+                  className="badge"
+                  style={{
+                    background: "var(--tier-critical-bg)",
+                    color: "var(--tier-critical)",
+                    border: "1px solid var(--tier-critical-border)",
+                    fontSize: 11.5,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Review in Alerts ›
+                </button>
+              ) : (
+                <span
+                  className="badge"
+                  style={{
+                    background: "var(--emerald-dim)",
+                    color: "var(--emerald)",
+                    border: "1px solid var(--tier-safe-border)",
+                    fontSize: 11.5,
+                  }}
+                >
+                  All on track
+                </span>
+              )}
+            </div>
+          </div>
         )}
-        <button
-          type="button"
-          onClick={() => fetchReports()}
-          className="btn-secondary"
-          style={{ marginLeft: "auto", padding: "6px 12px", fontSize: 12 }}
-        >
-          <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Refresh
-        </button>
-      </div>
+      </section>
 
       {error && (
         <div className="alert alert-warning no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -580,52 +822,44 @@ export default function Reports({
         <SkeletonPage />
       ) : !effectiveCoursesLoading && courses.length === 0 ? (
         <div className="panel-pad glass-b no-print" style={{ textAlign: "center", padding: "48px 24px", borderRadius: 16 }}>
-          <BookOpen size={30} color="var(--cyan)" style={{ marginBottom: 10 }} />
+          <BookOpen size={30} color="var(--emerald)" style={{ marginBottom: 10 }} />
           <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>No Courses Assigned</h3>
           <p className="text-meta" style={{ marginTop: 6 }}>
             You don&apos;t have any courses assigned yet. Once an administrator assigns a course, its attendance reports will appear here.
           </p>
         </div>
       ) : (
-        <div className="no-print" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          {/* KPI Cards */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-            {[
-              { label: "Sessions Held", value: report?.total_sessions || 0, color: "var(--cyan)" },
-              { label: "Students Enrolled", value: report?.students?.length || 0, color: "var(--emerald)" },
-              { label: "At-Risk (<75%)", value: report?.defaulters_list?.length || 0, color: "var(--danger)" },
-            ].map((kpi) => (
-              <div key={kpi.label} className="glass-b" style={{ padding: "14px 18px", borderTop: `2px solid ${kpi.color}`, borderRadius: 14 }}>
-                <p className="text-meta" style={{ margin: "0 0 6px", fontSize: 11 }}>{kpi.label}</p>
-                <div style={{ fontSize: 26, fontWeight: 800, color: kpi.color, letterSpacing: -0.8 }}>{kpi.value}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Segmented Sub-Tab Navigation */}
+        <div className="no-print" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* Layer 2: Clean 4-Item Course Sub-Tabs (Student-UI Pill Style) */}
           <div
-            className="admin-subtabs"
+            className="quorum-subtabs"
             role="tablist"
-            aria-label="Reports sections"
+            aria-label="Course report sections"
             style={{ alignSelf: "flex-start" }}
           >
             {[
-              { id: "summary", label: "Summary Roster", icon: Users },
-              { id: "override", label: "Session Override", icon: Sliders },
-              { id: "trends", label: "Trends & Analytics", icon: TrendingUp },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = activeReportView === tab.id;
+              { id: "summary", label: "Roster", count: totalEnrolled },
+              { id: "alerts", label: "At-Risk Alerts", count: atRiskTotal, isRisk: atRiskTotal > 0 },
+              { id: "sessions", label: "Sessions & Overrides", count: sessions.length },
+              { id: "trends", label: "Trends" },
+            ].map((t) => {
+              const active = activeReportView === t.id;
               return (
                 <button
-                  key={tab.id}
+                  key={t.id}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => handleSubTabChange(tab.id)}
-                  className={`admin-subtab ${active ? "active" : ""}`}
+                  onClick={() => handleSubTabChange(t.id)}
+                  className={`quorum-subtab ${active ? "active" : ""}`}
                 >
-                  <Icon size={14} /> {tab.label}
+                  {active && <span className="quorum-subtab-dot" />}
+                  <span>{t.label}</span>
+                  {t.count !== undefined && (
+                    <span className={`quorum-subtab-count ${t.isRisk ? "risk" : ""}`}>
+                      {t.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -633,96 +867,23 @@ export default function Reports({
 
           {/* Animated Sub-Tab Content */}
           <FadeSwitch activeKey={activeReportView} fadeOutDuration={135}>
+            {/* 1. ROSTER */}
             {activeReportView === "summary" && (
-              (report?.students?.length || 0) > 0 ? (
-                <div className="glass-b panel-pad" style={{ borderRadius: 16, display: "flex", flexDirection: "column", gap: 16 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Students Attendance Summary</h3>
-                      <p className="text-meta" style={{ margin: "2px 0 0", fontSize: 12 }}>
-                        Click any student row to inspect timeline, safety margin, or send a warning
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSortBy((s) =>
-                          s === "reg" ? "pct_asc" : s === "pct_asc" ? "pct_desc" : s === "pct_desc" ? "name" : "reg"
-                        )
-                      }
-                      className="btn-secondary"
-                      style={{ padding: "6px 12px", fontSize: 12 }}
-                    >
-                      <ArrowUpDown size={13} />{" "}
-                      {sortBy === "reg"
-                        ? "Sort: Reg No."
-                        : sortBy === "pct_asc"
-                        ? "Sort: Lowest %"
-                        : sortBy === "pct_desc"
-                        ? "Sort: Highest %"
-                        : "Sort: Name"}
-                    </button>
-                  </div>
-
-                  {/* Borderline Grace Clearance Bar */}
-                  {anyBorderlineOrCleared && (
-                    <div
-                      className="glass-c"
-                      style={{
-                        padding: "12px 14px",
-                        borderRadius: 12,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                        gap: 12,
-                        border: "1px solid var(--tier-safe-border)",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700, color: "var(--tier-safe)" }}>
-                          <ShieldCheck size={16} /> Borderline Clearance (to 75%)
-                        </span>
-                        <div style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }} role="group" aria-label="Borderline clearance margin">
-                          {CLEARANCE_MARGIN_OPTIONS.map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => setClearanceMargin(m)}
-                              aria-pressed={clearanceMargin === m}
-                              className={clearanceMargin === m ? "btn-primary" : "btn-secondary"}
-                              style={{ padding: "4px 9px", fontSize: 11.5, borderRadius: 7, minHeight: 30 }}
-                            >
-                              Within {m}% ({75 - m}%+)
-                            </button>
-                          ))}
-                        </div>
-                        {(report?.cleared_count || 0) > 0 && (
-                          <span className="text-meta" style={{ fontSize: 12 }}>
-                            · {report.cleared_count} cleared
-                          </span>
-                        )}
-                      </div>
-
-                      {eligibleBorderlineStudents.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setClearanceModalStudents(eligibleBorderlineStudents);
-                            setClearanceModalOpen(true);
-                          }}
-                          className="btn-primary teacher-touch-btn"
-                          style={{ padding: "7px 14px", fontSize: 12.5 }}
-                        >
-                          <ShieldCheck size={14} /> Clear {eligibleBorderlineStudents.length} Student{eligibleBorderlineStudents.length === 1 ? "" : "s"} to 75%
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Search + Tier Filter */}
-                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                    <div style={{ position: "relative", flex: "1 1 200px" }}>
+              totalEnrolled > 0 ? (
+                <div className="glass-a" style={{ borderRadius: 16, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+                  {/* Single Tidy Toolbar: Search + Hairline Segmented Status Filter + Sort */}
+                  <div
+                    style={{
+                      padding: "14px 18px",
+                      borderBottom: "1px solid var(--glass-inner)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 360 }}>
                       <Search size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
                       <input
                         type="search"
@@ -733,57 +894,114 @@ export default function Reports({
                         style={{ paddingLeft: 34, fontSize: 13, minHeight: 38 }}
                       />
                     </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {[
-                        { id: "ALL", label: "All" },
-                        { id: "SAFE", label: "Good", tier: RISK_TIERS.SAFE },
-                        { id: "CLEARED", label: `Cleared (${report?.cleared_count || 0})`, tier: RISK_TIERS.CLEARED },
-                        { id: "BORDERLINE", label: `Borderline (${eligibleBorderlineStudents.length})`, tier: RISK_TIERS.WARNING },
-                        { id: "WARNING", label: "Watch", tier: RISK_TIERS.WARNING },
-                        { id: "SEVERE", label: "Severe", tier: RISK_TIERS.SEVERE },
-                        { id: "CRITICAL", label: "Critical", tier: RISK_TIERS.CRITICAL },
-                      ].map((chip) => {
-                        const isSelected = tierFilter === chip.id;
-                        const t = chip.tier;
-                        return (
-                          <button
-                            key={chip.id}
-                            type="button"
-                            onClick={() => setTierFilter(chip.id)}
-                            aria-pressed={isSelected}
-                            className={isSelected && !t ? "btn-primary" : "teacher-filter-chip"}
-                            style={{
-                              padding: "6px 12px",
-                              fontSize: 12,
-                              borderRadius: 9,
-                              fontWeight: isSelected ? 700 : 600,
-                              cursor: "pointer",
-                              fontFamily: "inherit",
-                              transition: "all 150ms ease",
-                              ...(t
-                                ? {
-                                    background: isSelected ? t.solidBg : t.bg,
-                                    color: isSelected ? "#ffffff" : t.color,
-                                    border: `1px solid ${isSelected ? t.solidBg : t.border}`,
-                                    boxShadow: isSelected ? `0 4px 12px color-mix(in srgb, ${t.solidBg} 35%, transparent)` : "none",
-                                  }
-                                : !isSelected
-                                ? {
-                                    background: "var(--glass-c)",
-                                    color: "var(--text-secondary)",
-                                    border: "1px solid var(--glass-border)",
-                                  }
-                                : {}),
-                            }}
-                          >
-                            {chip.label}
-                          </button>
-                        );
-                      })}
+
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", maxWidth: "100%" }}>
+                      <div className="quorum-segmented" role="group" aria-label="Filter roster by standing">
+                        {[
+                          { id: "ALL", label: `All (${tierCounts.ALL})`, dot: "var(--emerald)" },
+                          { id: "SAFE", label: `Good (${tierCounts.SAFE})`, dot: "var(--emerald)" },
+                          ...(tierCounts.CLEARED > 0
+                            ? [{ id: "CLEARED", label: `Cleared (${tierCounts.CLEARED})`, dot: "var(--cyan)" }]
+                            : []),
+                          ...(eligibleBorderlineStudents.length > 0
+                            ? [{ id: "BORDERLINE", label: `Borderline (${eligibleBorderlineStudents.length})`, dot: "var(--warning)" }]
+                            : []),
+                          { id: "WARNING", label: `Watch (${tierCounts.WARNING})`, dot: "var(--warning)" },
+                          { id: "CRITICAL_GROUP", label: `Critical (${tierCounts.CRITICAL + tierCounts.SEVERE})`, dot: "var(--danger)" },
+                        ].map((chip) => {
+                          const isSelected = tierFilter === chip.id;
+                          return (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              onClick={() => setTierFilter(chip.id)}
+                              aria-pressed={isSelected}
+                              className={`quorum-seg-btn ${isSelected ? "active" : ""}`}
+                            >
+                              <span className="quorum-seg-dot" style={{ background: chip.dot }} />
+                              {chip.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSortBy((s) =>
+                            s === "reg" ? "pct_asc" : s === "pct_asc" ? "pct_desc" : s === "pct_desc" ? "name" : "reg"
+                          )
+                        }
+                        className="btn-secondary"
+                        style={{ padding: "6px 11px", fontSize: 12, minHeight: 36 }}
+                      >
+                        <ArrowUpDown size={13} />{" "}
+                        {sortBy === "reg"
+                          ? "Sort: Reg No."
+                          : sortBy === "pct_asc"
+                          ? "Sort: Lowest %"
+                          : sortBy === "pct_desc"
+                          ? "Sort: Highest %"
+                          : "Sort: Name"}
+                      </button>
                     </div>
                   </div>
 
-                  <div className="table-container">
+                  {/* Calm Sapphire Borderline Clearance Strip (only when applicable) */}
+                  {anyBorderlineOrCleared && (
+                    <div
+                      style={{
+                        padding: "10px 18px",
+                        background: "var(--glass-c)",
+                        borderBottom: "1px solid var(--glass-inner)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--emerald)" }}>
+                          <ShieldCheck size={15} /> Borderline Clearance (to 75%)
+                        </span>
+                        <div className="quorum-segmented" role="group" aria-label="Borderline clearance margin">
+                          {CLEARANCE_MARGIN_OPTIONS.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setClearanceMargin(m)}
+                              aria-pressed={clearanceMargin === m}
+                              className={`quorum-seg-btn ${clearanceMargin === m ? "active" : ""}`}
+                              style={{ padding: "4px 9px", fontSize: 11.5 }}
+                            >
+                              {m}% ({75 - m}%+)
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-meta" style={{ fontSize: 12 }}>
+                          {report?.cleared_count || 0} cleared · {eligibleBorderlineStudents.length} eligible
+                        </span>
+                      </div>
+
+                      {eligibleBorderlineStudents.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClearanceModalStudents(eligibleBorderlineStudents);
+                            setClearanceModalOpen(true);
+                          }}
+                          className="btn-primary teacher-touch-btn"
+                          style={{ padding: "6px 13px", fontSize: 12 }}
+                        >
+                          <ShieldCheck size={13} /> Clear {eligibleBorderlineStudents.length} Student{eligibleBorderlineStudents.length === 1 ? "" : "s"} to 75%
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Student Summary Table */}
+                  <div className="table-container" style={{ marginTop: 0, border: "none", borderRadius: 0, background: "transparent" }}>
                     <table>
                       <thead>
                         <tr>
@@ -813,23 +1031,23 @@ export default function Reports({
                               onClick={() => openStudentProfile(student.id)}
                               style={{ cursor: "pointer" }}
                             >
-                              <td style={{ fontWeight: 600, color: "var(--cyan)", fontFamily: "monospace", fontSize: 13 }}>
+                              <td style={{ fontWeight: 600, color: "var(--text-muted)", fontFamily: "monospace", fontSize: 12.5 }}>
                                 {regNo}
                               </td>
                               <td>
-                                <div style={{ fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}>
+                                <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text-primary)", display: "flex", alignItems: "center", gap: 4 }}>
                                   {getStudentDisplayName(student)}
                                   <ChevronRight size={13} color="var(--text-muted)" />
                                 </div>
                                 <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{student.email}</div>
                               </td>
-                              <td style={{ color: "var(--text-secondary)" }}>
+                              <td style={{ color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                                 {student.attended_count} / {report.total_sessions}
                               </td>
                               <td>
-                                <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 120 }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 135 }}>
                                   <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
-                                    <span style={{ fontWeight: 700, fontSize: 14, color: student.attendance_percentage < 75 ? "var(--danger)" : "var(--emerald)", fontVariantNumeric: "tabular-nums" }}>
+                                    <span style={{ fontWeight: 700, fontSize: 14, color: tier.color, fontVariantNumeric: "tabular-nums" }}>
                                       {Number(student.attendance_percentage).toFixed(1)}%
                                     </span>
                                     {student.is_cleared && (
@@ -838,7 +1056,7 @@ export default function Reports({
                                       </span>
                                     )}
                                   </div>
-                                  <div className="progress-bar">
+                                  <div className="progress-bar" style={{ maxWidth: 160, marginTop: 0 }}>
                                     <div
                                       className={`progress-fill ${tier.barClass}`}
                                       style={{ width: `${Math.min(student.attendance_percentage, 100)}%` }}
@@ -856,8 +1074,19 @@ export default function Reports({
                                         e.stopPropagation();
                                         setRevokeTarget(student);
                                       }}
-                                      className="btn-secondary"
-                                      style={{ padding: "3px 8px", fontSize: 11, minHeight: 26 }}
+                                      style={{
+                                        background: "transparent",
+                                        border: "none",
+                                        padding: "4px 6px",
+                                        fontSize: 12,
+                                        fontWeight: 500,
+                                        color: "var(--text-muted)",
+                                        cursor: "pointer",
+                                        fontFamily: "inherit",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: 4,
+                                      }}
                                       title="Revoke grace clearance"
                                     >
                                       <RotateCcw size={11} /> Revoke
@@ -873,10 +1102,10 @@ export default function Reports({
                                       }}
                                       className="btn-secondary"
                                       style={{
-                                        padding: "3px 8px",
-                                        fontSize: 11,
-                                        minHeight: 26,
-                                        color: "var(--tier-safe)",
+                                        padding: "3px 9px",
+                                        fontSize: 11.5,
+                                        minHeight: 28,
+                                        color: "var(--emerald)",
                                         borderColor: "var(--tier-safe-border)",
                                       }}
                                       title="Clear borderline student to 75%"
@@ -889,6 +1118,13 @@ export default function Reports({
                             </tr>
                           );
                         })}
+                        {filteredSummaryStudents.length === 0 && (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: "center", padding: "28px 16px", color: "var(--text-muted)" }}>
+                              No students match the current search or filter.
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -902,41 +1138,109 @@ export default function Reports({
               )
             )}
 
-            {activeReportView === "override" && (
-              sessions.length > 0 ? (
-                <SessionOverridePanel
-                  sessions={sessions}
-                  selectedSessionId={selectedSessionId}
-                  onSessionChange={(sid) => {
-                    setSelectedSessionId(sid);
-                    onRouteSync?.({ courseId: Number(activeCourseId), reportView: "override", sessionId: sid });
-                  }}
-                  onDeleteSession={() => setConfirmDeleteOpen(true)}
-                  sessionAttendance={sessionAttendance}
-                  onToggle={toggleAttendance}
-                  onBulkOverride={handleBulkOverride}
-                  bulkLoading={bulkLoading}
-                  bulkError={bulkError}
-                  courses={courses}
-                  activeCourseId={activeCourseId}
-                  onReplicated={() => {
-                    teacherCache.history.clear();
-                    teacherCache.reports.clear();
-                    fetchReports({ silent: true });
-                  }}
-                  onOpenStudent={openStudentProfile}
-                />
-              ) : (
-                <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>
-                  <Sliders size={26} color="var(--purple)" style={{ marginBottom: 10 }} />
-                  <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>No Sessions Recorded</h3>
-                  <p className="text-meta" style={{ marginTop: 6 }}>
-                    Start a session from Overview or My Courses to record attendance.
-                  </p>
-                </div>
-              )
+            {/* 2. AT-RISK ALERTS (formerly separate top tab) */}
+            {activeReportView === "alerts" && (
+              <AttendanceAlertsPanel
+                embedded
+                courses={courses}
+                selectedCourseId={activeCourseId}
+                onCourseSelect={handleCourseChange}
+                courseDefaulters={report?.defaulters_list || []}
+                loading={loading}
+                error={error}
+                onRetry={() => fetchReports()}
+                onOpenStudent={openStudentProfile}
+                onAttendanceChanged={() => {
+                  teacherCache.reports.clear();
+                  fetchReports({ silent: true });
+                  onDataMutated?.();
+                }}
+              />
             )}
 
+            {/* 3. SESSIONS & OVERRIDES (unifies History + Session Override) */}
+            {activeReportView === "sessions" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                  <div className="quorum-segmented" role="group" aria-label="Sessions workspace mode">
+                    <button
+                      type="button"
+                      onClick={() => setSessionsMode("override")}
+                      className={`quorum-seg-btn ${sessionsMode === "override" ? "active" : ""}`}
+                    >
+                      <Sliders size={13} /> Session Override
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSessionsMode("history")}
+                      className={`quorum-seg-btn ${sessionsMode === "history" ? "active" : ""}`}
+                    >
+                      <List size={13} /> All Past Sessions ({sessions.length})
+                    </button>
+                  </div>
+                </div>
+
+                <FadeSwitch activeKey={sessionsMode} fadeOutDuration={110}>
+                  {sessionsMode === "override" ? (
+                    sessions.length > 0 ? (
+                      <SessionOverridePanel
+                        sessions={sessions}
+                        selectedSessionId={selectedSessionId}
+                        onSessionChange={(sid) => {
+                          setSelectedSessionId(sid);
+                          onRouteSync?.({ courseId: Number(activeCourseId), reportView: "sessions", sessionId: sid });
+                        }}
+                        onDeleteSession={() => setConfirmDeleteOpen(true)}
+                        sessionAttendance={sessionAttendance}
+                        onToggle={toggleAttendance}
+                        onBulkOverride={handleBulkOverride}
+                        bulkLoading={bulkLoading}
+                        bulkError={bulkError}
+                        courses={courses}
+                        activeCourseId={activeCourseId}
+                        onReplicated={() => {
+                          teacherCache.history.clear();
+                          teacherCache.reports.clear();
+                          fetchReports({ silent: true });
+                          onDataMutated?.();
+                        }}
+                        onOpenStudent={openStudentProfile}
+                      />
+                    ) : (
+                      <div className="panel-pad glass-b" style={{ textAlign: "center", padding: "40px 24px", borderRadius: 16 }}>
+                        <Sliders size={26} color="var(--emerald)" style={{ marginBottom: 10 }} />
+                        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>No Sessions Recorded</h3>
+                        <p className="text-meta" style={{ marginTop: 6 }}>
+                          Start a session from Home or Courses to record attendance.
+                        </p>
+                      </div>
+                    )
+                  ) : (
+                    <HistoryTab
+                      embedded
+                      courses={courses}
+                      coursesLoading={effectiveCoursesLoading}
+                      initialCourseId={activeCourseId}
+                      onOpenOverride={(cId, sessId) => {
+                        if (String(cId) !== String(activeCourseId)) {
+                          handleCourseChange(String(cId));
+                        }
+                        setSelectedSessionId(Number(sessId));
+                        setSessionsMode("override");
+                        onRouteSync?.({ courseId: Number(cId), reportView: "sessions", sessionId: Number(sessId) });
+                      }}
+                      onUpdateTopic={onUpdateTopic}
+                      onSessionDeletedOrRestored={() => {
+                        fetchReports({ silent: true });
+                        onDataMutated?.();
+                      }}
+                    />
+                  )}
+                </FadeSwitch>
+              </div>
+            )}
+
+            {/* 4. TRENDS */}
             {activeReportView === "trends" && <AttendanceTrendsPanel report={report} />}
           </FadeSwitch>
         </div>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  Search, Zap, BookOpen, AlertTriangle, History, BarChart2, Activity, Maximize2, RefreshCw, X
+  Search, Zap, BookOpen, AlertTriangle, History, BarChart2, Clock, Home, Maximize2, RefreshCw, X
 } from "lucide-react";
 import AnimatedPresence from "../ui/AnimatedPresence";
 
@@ -12,6 +12,7 @@ export default function CommandPalette({
   hasActiveSession = false,
   onNavigateTab,
   onOpenReportsCourse,
+  onOpenActivity,
   onZoomQr,
   onForceRotate,
 }) {
@@ -27,13 +28,13 @@ export default function CommandPalette({
 
   const actions = useMemo(() => {
     const items = [
-      { id: "nav-overview", label: "Go to Overview", hint: "Dashboard home", icon: Activity, run: () => onNavigateTab("overview") },
+      { id: "nav-overview", label: "Go to Home", hint: "Dashboard overview", icon: Home, run: () => onNavigateTab("overview") },
       { id: "nav-live", label: "Go to Live Session", hint: hasActiveSession ? "Session running" : "QR presenter", icon: Zap, run: () => onNavigateTab("live") },
-      { id: "nav-courses", label: "Go to My Courses", hint: "Start class", icon: BookOpen, run: () => onNavigateTab("courses") },
-      { id: "nav-alerts", label: "Go to Attendance Alerts", hint: "Below 75%", icon: AlertTriangle, run: () => onNavigateTab("alerts") },
-      { id: "nav-history", label: "Go to Session History", hint: "Past classes", icon: History, run: () => onNavigateTab("history") },
-      { id: "nav-reports", label: "Go to Reports & Trends", hint: "Exports & overrides", icon: BarChart2, run: () => onNavigateTab("reports") },
-      { id: "nav-activity", label: "Go to Activity Log", hint: "Audit & restore", icon: Activity, run: () => onNavigateTab("activity") },
+      { id: "nav-courses", label: "Go to Courses", hint: "Start class", icon: BookOpen, run: () => onNavigateTab("courses") },
+      { id: "nav-reports", label: "Go to Reports & Roster", hint: "Exports & clearance", icon: BarChart2, run: () => onNavigateTab("reports", { reportView: "summary" }) },
+      { id: "nav-alerts", label: "Open At-Risk Alerts", hint: "Reports · Below 75%", icon: AlertTriangle, run: () => onNavigateTab("reports", { reportView: "alerts" }) },
+      { id: "nav-sessions", label: "Open Sessions & Overrides", hint: "Reports · Past classes", icon: History, run: () => onNavigateTab("reports", { reportView: "sessions" }) },
+      { id: "nav-activity", label: "Open Activity & Recovery Log", hint: "Audit & restore", icon: Clock, run: () => onOpenActivity?.() },
     ];
 
     if (hasActiveSession) {
@@ -58,7 +59,7 @@ export default function CommandPalette({
     return items.filter(
       (it) => it.label.toLowerCase().includes(q) || (it.hint || "").toLowerCase().includes(q)
     );
-  }, [courses, hasActiveSession, onNavigateTab, onOpenReportsCourse, onZoomQr, onForceRotate, query]);
+  }, [courses, hasActiveSession, onNavigateTab, onOpenReportsCourse, onOpenActivity, onZoomQr, onForceRotate, query]);
 
   return createPortal(
     <AnimatedPresence
@@ -173,7 +174,7 @@ export default function CommandPalette({
                       e.currentTarget.style.background = "transparent";
                     }}
                   >
-                    <Icon size={15} color="var(--cyan)" />
+                    <Icon size={15} color="var(--emerald)" />
                     <span style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>{item.label}</span>
                     <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{item.hint}</span>
                   </button>

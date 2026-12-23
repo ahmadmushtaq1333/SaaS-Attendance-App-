@@ -2,33 +2,33 @@ export const TEACHER_TABS = new Set([
   "overview",
   "live",
   "courses",
-  "alerts",
-  "history",
   "reports",
-  "activity",
 ]);
 
-export const REPORT_SUBVIEWS = new Set(["summary", "override", "trends"]);
+export const REPORT_SUBVIEWS = new Set([
+  "summary",
+  "alerts",
+  "sessions",
+  "trends",
+]);
 
 const PATH_TO_TAB = {
   "/": "overview",
   "/overview": "overview",
   "/live": "live",
   "/courses": "courses",
-  "/alerts": "alerts",
-  "/history": "history",
   "/reports": "reports",
-  "/activity": "activity",
+  // Legacy top-level paths map cleanly into consolidated tabs
+  "/alerts": "reports",
+  "/history": "reports",
+  "/activity": "overview",
 };
 
 const TAB_TO_PATH = {
   overview: "/",
   live: "/live",
   courses: "/courses",
-  alerts: "/alerts",
-  history: "/history",
   reports: "/reports",
-  activity: "/activity",
 };
 
 export const DEFAULT_TEACHER_ROUTE = Object.freeze({
@@ -37,6 +37,16 @@ export const DEFAULT_TEACHER_ROUTE = Object.freeze({
   reportView: "summary",
   sessionId: null,
 });
+
+function normalizeReportView(rawView) {
+  if (rawView === "override") return "sessions";
+  return REPORT_SUBVIEWS.has(rawView) ? rawView : "summary";
+}
+
+export function isLegacyActivityPath(pathname = "/") {
+  const normalizedPath = (pathname || "/").replace(/\/+$/, "") || "/";
+  return normalizedPath === "/activity";
+}
 
 export function parseTeacherLocation(pathname = "/", search = "") {
   const normalizedPath = (pathname || "/").replace(/\/+$/, "") || "/";
@@ -48,7 +58,9 @@ export function parseTeacherLocation(pathname = "/", search = "") {
     rawCourse && /^\d+$/.test(rawCourse.trim()) ? Number(rawCourse.trim()) : null;
 
   const rawView = params.get("view");
-  const reportView = REPORT_SUBVIEWS.has(rawView) ? rawView : "summary";
+  let reportView = normalizeReportView(rawView);
+  if (normalizedPath === "/alerts") reportView = "alerts";
+  else if (normalizedPath === "/history") reportView = "sessions";
 
   const rawSession = params.get("session");
   const sessionId =
@@ -56,22 +68,24 @@ export function parseTeacherLocation(pathname = "/", search = "") {
 
   return {
     tab,
-    courseId: tab === "reports" || tab === "alerts" || tab === "history" ? parsedCourse : null,
+    courseId: tab === "reports" ? parsedCourse : null,
     reportView: tab === "reports" ? reportView : "summary",
-    sessionId: tab === "reports" && reportView === "override" ? sessionId : null,
+    sessionId: tab === "reports" && reportView === "sessions" ? sessionId : null,
   };
 }
 
 export function buildTeacherUrl({ tab, courseId, reportView, sessionId }) {
-  const basePath = TAB_TO_PATH[tab] || "/";
+  const safeTab = TEACHER_TABS.has(tab) ? tab : "overview";
+  const basePath = TAB_TO_PATH[safeTab] || "/";
+  const normalizedView = normalizeReportView(reportView);
   const params = new URLSearchParams();
-  if ((tab === "reports" || tab === "alerts" || tab === "history") && courseId) {
+  if (safeTab === "reports" && courseId) {
     params.set("course", String(courseId));
   }
-  if (tab === "reports" && reportView && reportView !== "summary") {
-    params.set("view", reportView);
+  if (safeTab === "reports" && normalizedView !== "summary") {
+    params.set("view", normalizedView);
   }
-  if (tab === "reports" && reportView === "override" && sessionId) {
+  if (safeTab === "reports" && normalizedView === "sessions" && sessionId) {
     params.set("session", String(sessionId));
   }
   const qs = params.toString();
@@ -80,11 +94,24 @@ export function buildTeacherUrl({ tab, courseId, reportView, sessionId }) {
 
 /**
  * Merges a navigation transition without leaking courseId, reportView, or sessionId
- * across unrelated tab switches. Only retains prior course/view/session when staying
- * on the same tab or when explicitly provided in `next`.
+ * across unrelated tab switches. Maps legacy tab names ("alerts", "history")
+ * cleanly into Reports sub-views.
  */
 export function mergeTeacherRoute(prev, next = {}) {
-  const targetTab = TEACHER_TABS.has(next.tab) ? next.tab : prev.tab;
+  let requestedTab = next.tab;
+  let requestedView = next.reportView;
+
+  if (requestedTab === "alerts") {
+    requestedTab = "reports";
+    requestedView = requestedView || "alerts";
+  } else if (requestedTab === "history") {
+    requestedTab = "reports";
+    requestedView = requestedView || "sessions";
+  } else if (requestedTab === "activity") {
+    requestedTab = "overview";
+  }
+
+  const targetTab = TEACHER_TABS.has(requestedTab) ? requestedTab : prev.tab;
   const tabChanged = targetTab !== prev.tab;
 
   const courseId =
@@ -95,31 +122,31 @@ export function mergeTeacherRoute(prev, next = {}) {
       : prev.courseId;
 
   const reportView =
-    next.reportView && REPORT_SUBVIEWS.has(next.reportView)
-      ? next.reportView
+    requestedView !== undefined
+      ? normalizeReportView(requestedView)
       : tabChanged
       ? "summary"
-      : prev.reportView;
+      : normalizeReportView(prev.reportView);
 
   const sessionId =
     next.sessionId !== undefined
       ? next.sessionId
-      : tabChanged || reportView !== "override"
+      : tabChanged || reportView !== "sessions"
       ? null
       : prev.sessionId;
 
   return {
     tab: targetTab,
-    courseId,
+    courseId: targetTab === "reports" ? courseId : null,
     reportView: targetTab === "reports" ? reportView : "summary",
-    sessionId: targetTab === "reports" && reportView === "override" ? sessionId : null,
+    sessionId: targetTab === "reports" && reportView === "sessions" ? sessionId : null,
   };
 }
 
 /**
  * Validates a candidate course ID against the teacher's loaded courses.
  * - If candidate exists in `courses`, returns String(candidate).
- * - If `allowEmpty` is true (e.g., History "All Courses" filter), returns "" when invalid or empty.
+ * - If `allowEmpty` is true (e.g., "All Courses" filter), returns "" when invalid or empty.
  * - Otherwise (Reports / Alerts), falls back to String(courses[0].id) or "" when no courses exist.
  */
 export function reconcileSelectedCourseId(

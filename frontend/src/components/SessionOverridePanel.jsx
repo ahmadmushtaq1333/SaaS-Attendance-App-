@@ -92,7 +92,7 @@ export default function SessionOverridePanel({
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 14, marginBottom: 16 }}>
         <div>
           <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8, fontSize: 16 }}>
-            <BarChart2 size={17} color="var(--purple)" />
+            <BarChart2 size={17} color="var(--emerald)" />
             Session Override Panel
           </h3>
           {selectedSession?.topic && (
@@ -134,12 +134,11 @@ export default function SessionOverridePanel({
       {/* Session stats bar */}
       {selectedSession && (
         <div
+          className="glass-c"
           style={{
             display: "flex",
             alignItems: "center",
             padding: "10px 16px",
-            background: "rgba(167,139,250,0.06)",
-            border: "1px solid rgba(167,139,250,0.18)",
             borderRadius: 12,
             marginBottom: 14,
             flexWrap: "wrap",
@@ -148,17 +147,17 @@ export default function SessionOverridePanel({
         >
           <div style={{ display: "flex", flexDirection: "column" }}>
             <span style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>Present</span>
-            <span style={{ fontSize: 20, fontWeight: 700, color: "var(--emerald)" }}>{presentTotal}</span>
+            <span style={{ fontSize: 20, fontWeight: 700, color: "var(--emerald)", fontVariantNumeric: "tabular-nums" }}>{presentTotal}</span>
           </div>
-          <div style={{ height: 32, width: 1, background: "var(--glass-border)" }} />
+          <div style={{ height: 32, width: 1, background: "var(--glass-inner)" }} />
           <div style={{ display: "flex", flexDirection: "column" }}>
             <span style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>Absent</span>
-            <span style={{ fontSize: 20, fontWeight: 700, color: "var(--danger)" }}>{absentTotal}</span>
+            <span style={{ fontSize: 20, fontWeight: 700, color: "var(--danger)", fontVariantNumeric: "tabular-nums" }}>{absentTotal}</span>
           </div>
-          <div style={{ height: 32, width: 1, background: "var(--glass-border)" }} />
+          <div style={{ height: 32, width: 1, background: "var(--glass-inner)" }} />
           <div style={{ display: "flex", flexDirection: "column" }}>
             <span style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>Total</span>
-            <span style={{ fontSize: 20, fontWeight: 700, color: "var(--cyan)" }}>{sortedStudents.length}</span>
+            <span style={{ fontSize: 20, fontWeight: 700, color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>{sortedStudents.length}</span>
           </div>
 
           <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
@@ -192,11 +191,11 @@ export default function SessionOverridePanel({
             style={{ paddingLeft: 34, fontSize: 13, minHeight: 38 }}
           />
         </div>
-        <div style={{ display: "flex", gap: 6 }} role="group" aria-label="Filter session attendance">
+        <div className="quorum-segmented" role="group" aria-label="Filter session attendance">
           {[
-            { id: "all", label: `All (${sortedStudents.length})`, color: null },
-            { id: "present", label: `Present (${presentTotal})`, color: "var(--tier-safe)", solidBg: "#047857", bg: "var(--tier-safe-bg)", border: "var(--tier-safe-border)" },
-            { id: "absent", label: `Absent (${absentTotal})`, color: "var(--danger)", solidBg: "#DC2626", bg: "var(--tier-critical-bg)", border: "var(--tier-critical-border)" },
+            { id: "all", label: `All (${sortedStudents.length})`, dot: "var(--emerald)" },
+            { id: "present", label: `Present (${presentTotal})`, dot: "var(--emerald)" },
+            { id: "absent", label: `Absent (${absentTotal})`, dot: "var(--danger)" },
           ].map((f) => {
             const active = statusFilter === f.id;
             return (
@@ -205,31 +204,9 @@ export default function SessionOverridePanel({
                 type="button"
                 onClick={() => setStatusFilter(f.id)}
                 aria-pressed={active}
-                className={active && !f.color ? "btn-primary" : ""}
-                style={{
-                  padding: "6px 12px",
-                  fontSize: 12,
-                  minHeight: 38,
-                  borderRadius: 9,
-                  fontWeight: active ? 700 : 600,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                  transition: "all 150ms ease",
-                  ...(f.color
-                    ? {
-                        background: active ? f.solidBg : f.bg,
-                        color: active ? "#ffffff" : f.color,
-                        border: `1px solid ${active ? f.solidBg : f.border}`,
-                      }
-                    : !active
-                    ? {
-                        background: "var(--glass-c)",
-                        color: "var(--text-secondary)",
-                        border: "1px solid var(--glass-border)",
-                      }
-                    : {}),
-                }}
+                className={`quorum-seg-btn ${active ? "active" : ""}`}
               >
+                <span className="quorum-seg-dot" style={{ background: f.dot }} />
                 {f.label}
               </button>
             );

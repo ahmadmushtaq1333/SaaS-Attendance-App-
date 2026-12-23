@@ -12,6 +12,7 @@ import { teacherCache } from "../../utils/teacherCache";
 import { reconcileSelectedCourseId } from "../../utils/teacherRouteUtils";
 
 export default function HistoryTab({
+  embedded = false,
   courses = [],
   coursesLoading = false,
   initialCourseId = null,
@@ -49,6 +50,14 @@ export default function HistoryTab({
 
   const requestSeqRef = useRef(0);
   const abortControllerRef = useRef(null);
+
+  useEffect(() => {
+    if (embedded && initialCourseId !== undefined) {
+      const nextVal = initialCourseId ? String(initialCourseId) : "";
+      setCourseFilter(nextVal);
+      setPage(1);
+    }
+  }, [embedded, initialCourseId]);
 
   // Reconcile courseFilter against loaded courses so an invalid/stale courseId never yields empty history under "All Courses"
   useEffect(() => {
@@ -201,23 +210,25 @@ export default function HistoryTab({
       />
 
       {/* Header */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(129,140,248,0.14)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <History size={22} color="var(--cyan)" />
+      {!embedded && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ width: 44, height: 44, borderRadius: 12, background: "var(--emerald-dim)", border: "1px solid var(--tier-safe-border)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <History size={22} color="var(--emerald)" />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Session History</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+                {totalCount} recorded session{totalCount === 1 ? "" : "s"}
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Session History</h2>
-            <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
-              {totalCount} recorded session{totalCount === 1 ? "" : "s"}
-            </p>
-          </div>
-        </div>
 
-        <button type="button" onClick={() => fetchHistory({ forceFresh: true })} className="btn-secondary" style={{ padding: "8px 12px", fontSize: 12.5 }}>
-          <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
-        </button>
-      </div>
+          <button type="button" onClick={() => fetchHistory({ forceFresh: true })} className="btn-secondary" style={{ padding: "8px 12px", fontSize: 12.5 }}>
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
+          </button>
+        </div>
+      )}
 
       {/* Filters */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10, padding: "12px 14px", background: "var(--glass-c)", borderRadius: 12, border: "1px solid var(--glass-border)", alignItems: "flex-end" }}>

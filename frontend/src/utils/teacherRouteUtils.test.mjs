@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 
 import {
   DEFAULT_TEACHER_ROUTE,
+  TEACHER_TABS,
+  REPORT_SUBVIEWS,
+  isLegacyActivityPath,
   parseTeacherLocation,
   buildTeacherUrl,
   mergeTeacherRoute,
@@ -10,12 +13,36 @@ import {
 } from "./teacherRouteUtils.js";
 import { teacherCache, clearTeacherCache } from "./teacherCache.js";
 
-test("parseTeacherLocation parses valid deep links and ignores malformed params", () => {
+test("canonical teacher navigation exposes exactly 4 top tabs and 4 report sub-views", () => {
+  assert.deepEqual([...TEACHER_TABS], ["overview", "live", "courses", "reports"]);
+  assert.deepEqual([...REPORT_SUBVIEWS], ["summary", "alerts", "sessions", "trends"]);
+});
+
+test("parseTeacherLocation parses valid deep links, legacy paths, and rejects malformed params", () => {
+  // Legacy view=override normalizes cleanly to view=sessions preserving sessionId
   assert.deepEqual(
     parseTeacherLocation("/reports", "?course=42&view=override&session=99"),
-    { tab: "reports", courseId: 42, reportView: "override", sessionId: 99 }
+    { tab: "reports", courseId: 42, reportView: "sessions", sessionId: 99 }
   );
 
+  assert.deepEqual(
+    parseTeacherLocation("/reports", "?course=42&view=alerts"),
+    { tab: "reports", courseId: 42, reportView: "alerts", sessionId: null }
+  );
+
+  // Legacy /alerts and /history paths route into Reports sub-views
+  assert.deepEqual(
+    parseTeacherLocation("/alerts", "?course=12"),
+    { tab: "reports", courseId: 12, reportView: "alerts", sessionId: null }
+  );
+  assert.deepEqual(
+    parseTeacherLocation("/history", "?course=12"),
+    { tab: "reports", courseId: 12, reportView: "sessions", sessionId: null }
+  );
+  assert.equal(isLegacyActivityPath("/activity"), true);
+  assert.equal(isLegacyActivityPath("/reports"), false);
+
+  // Malformed params are safely rejected (security allowlist check)
   assert.deepEqual(
     parseTeacherLocation("/reports", "?course=abc&view=invalid&session=xyz"),
     { tab: "reports", courseId: null, reportView: "summary", sessionId: null }
@@ -23,36 +50,36 @@ test("parseTeacherLocation parses valid deep links and ignores malformed params"
 
   // Non-course tabs drop stray course/view/session query params
   assert.deepEqual(
-    parseTeacherLocation("/overview", "?course=42&view=override&session=99"),
+    parseTeacherLocation("/overview", "?course=42&view=sessions&session=99"),
     { tab: "overview", courseId: null, reportView: "summary", sessionId: null }
   );
 });
 
 test("mergeTeacherRoute prevents stale courseId leakage across tab switches", () => {
-  const onReports = { tab: "reports", courseId: 12, reportView: "override", sessionId: 77 };
+  const onReports = { tab: "reports", courseId: 12, reportView: "sessions", sessionId: 77 };
 
-  // Clicking History in the navbar must NOT carry courseId=12 or sessionId=77
-  const toHistory = mergeTeacherRoute(onReports, { tab: "history" });
-  assert.deepEqual(toHistory, {
-    tab: "history",
+  // Switching to Courses or Overview must NOT carry courseId=12 or sessionId=77
+  const toCourses = mergeTeacherRoute(onReports, { tab: "courses" });
+  assert.deepEqual(toCourses, {
+    tab: "courses",
     courseId: null,
     reportView: "summary",
     sessionId: null,
   });
-  assert.equal(buildTeacherUrl(toHistory), "/history");
+  assert.equal(buildTeacherUrl(toCourses), "/courses");
 
-  // Clicking Alerts in the navbar must NOT carry courseId=12
-  const toAlerts = mergeTeacherRoute(onReports, { tab: "alerts" });
+  // Legacy navigate({ tab: "alerts" }) from another tab routes cleanly to Reports -> alerts without leaking courseId
+  const toAlerts = mergeTeacherRoute(toCourses, { tab: "alerts" });
   assert.deepEqual(toAlerts, {
-    tab: "alerts",
+    tab: "reports",
     courseId: null,
-    reportView: "summary",
+    reportView: "alerts",
     sessionId: null,
   });
-  assert.equal(buildTeacherUrl(toAlerts), "/alerts");
+  assert.equal(buildTeacherUrl(toAlerts), "/reports?view=alerts");
 
-  // Explicit deep link (e.g. Manage button from History) preserves target course & session
-  const toOverride = mergeTeacherRoute(toHistory, {
+  // Explicit deep link preserves target course & session
+  const toOverride = mergeTeacherRoute(toCourses, {
     tab: "reports",
     courseId: 20,
     reportView: "override",
@@ -61,12 +88,12 @@ test("mergeTeacherRoute prevents stale courseId leakage across tab switches", ()
   assert.deepEqual(toOverride, {
     tab: "reports",
     courseId: 20,
-    reportView: "override",
+    reportView: "sessions",
     sessionId: 505,
   });
-  assert.equal(buildTeacherUrl(toOverride), "/reports?course=20&view=override&session=505");
+  assert.equal(buildTeacherUrl(toOverride), "/reports?course=20&view=sessions&session=505");
 
-  // Staying on the same tab preserves courseId when only reportView changes
+  // Staying on Reports preserves courseId when switching sub-tabs
   const toTrends = mergeTeacherRoute(toOverride, { tab: "reports", reportView: "trends" });
   assert.deepEqual(toTrends, {
     tab: "reports",
@@ -93,7 +120,7 @@ test("reconcileSelectedCourseId recovers cleanly from stale/unassigned courseIds
   assert.equal(reconcileSelectedCourseId(21, teacherBCourses), "21");
   assert.equal(reconcileSelectedCourseId("21", teacherBCourses), "21");
 
-  // History (allowEmpty=true): stale courseId=12 resets to "" ("All Courses"), never filtering by 12
+  // Optional "All Courses" filter (allowEmpty=true) resets stale IDs to ""
   assert.equal(reconcileSelectedCourseId(12, teacherBCourses, { allowEmpty: true }), "");
   assert.equal(reconcileSelectedCourseId("", teacherBCourses, { allowEmpty: true }), "");
   assert.equal(reconcileSelectedCourseId("21", teacherBCourses, { allowEmpty: true }), "21");

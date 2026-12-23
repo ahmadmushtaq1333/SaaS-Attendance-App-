@@ -57,8 +57,8 @@ export default function CoursesTab({
     <div className="panel-pad glass-b" style={{ borderRadius: 16, display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(167,139,250,0.15)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <BookOpen size={22} color="var(--purple)" />
+          <div style={{ width: 44, height: 44, borderRadius: 12, background: "var(--emerald-dim)", border: "1px solid var(--tier-safe-border)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <BookOpen size={22} color="var(--emerald)" />
           </div>
           <div>
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>My Courses</h2>
@@ -120,14 +120,9 @@ export default function CoursesTab({
         </p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {filtered.map((course, i) => {
+          {filtered.map((course) => {
             const isLiveCourse = activeSession?.course === course.id;
             const durationStr = getCourseDurationValue(course.id);
-            const accents = [
-              { fg: "var(--emerald)", bg: "rgba(79,142,247,0.16)", br: "rgba(79,142,247,0.3)" },
-              { fg: "var(--cyan)", bg: "rgba(129,140,248,0.16)", br: "rgba(129,140,248,0.3)" },
-              { fg: "var(--purple)", bg: "rgba(167,139,250,0.16)", br: "rgba(167,139,250,0.3)" },
-            ][i % 3];
 
             return (
               <div
@@ -149,14 +144,14 @@ export default function CoursesTab({
                       height: 40,
                       borderRadius: 10,
                       flexShrink: 0,
-                      background: accents.bg,
-                      border: `1px solid ${accents.br}`,
+                      background: "var(--emerald-dim)",
+                      border: "1px solid var(--tier-safe-border)",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       fontSize: 15,
                       fontWeight: 700,
-                      color: accents.fg,
+                      color: "var(--emerald)",
                     }}
                   >
                     {course.name?.charAt(0)?.toUpperCase() || "C"}
@@ -183,7 +178,7 @@ export default function CoursesTab({
                         </span>
                       )}
                       {course.linked_courses?.length > 0 && (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--purple)" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--emerald)" }}>
                           <Link2 size={11} /> {course.linked_courses.length} linked
                         </span>
                       )}

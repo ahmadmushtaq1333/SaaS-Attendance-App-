@@ -37,26 +37,26 @@ body {
   --text-secondary: rgba(226, 232, 240, 0.88);
   --text-muted:     rgba(176, 194, 228, 0.76);
 
-  /* Primary accent — electric sapphire (replaces emerald) */
+  /* Primary accent — electric sapphire (matches Student UI) */
   --emerald:        #4F8EF7;
-  --emerald-glow:   rgba(79, 142, 247, 0.25);
-  --emerald-dim:    rgba(79, 142, 247, 0.12);
+  --emerald-glow:   rgba(79, 142, 247, 0.28);
+  --emerald-dim:    rgba(79, 142, 247, 0.14);
 
-  /* Secondary accent — soft indigo/periwinkle (replaces cyan) */
-  --cyan:           #818CF8;
-  --cyan-glow:      rgba(129, 140, 248, 0.22);
+  /* Secondary accent — crisp sky sapphire (replaces violet/periwinkle clash) */
+  --cyan:           #60A5FA;
+  --cyan-glow:      rgba(96, 165, 250, 0.22);
 
-  /* Tertiary — violet */
-  --purple:         #A78BFA;
-  --purple-glow:    rgba(167, 139, 250, 0.20);
+  /* Tertiary — soft ice sapphire (no purple rainbow) */
+  --purple:         #93C5FD;
+  --purple-glow:    rgba(147, 197, 253, 0.18);
 
-  /* Status — keeping warm contrast colours legible on navy */
+  /* Status — restrained high-contrast semantic colors on deep navy */
   --warning:        #FBBF24;
-  --warning-glow:   rgba(251, 191, 36, 0.20);
+  --warning-glow:   rgba(251, 191, 36, 0.18);
   --danger:         #F87171;
-  --danger-glow:    rgba(248, 113, 113, 0.20);
+  --danger-glow:    rgba(248, 113, 113, 0.18);
 
-  /* Risk Tiers (WCAG AA contrast on dark glass) */
+  /* Risk Tiers (WCAG AA contrast on dark glass — aligned with Student UI) */
   --tier-critical:        #FCA5A5;
   --tier-critical-bg:     rgba(239, 68, 68, 0.14);
   --tier-critical-border: rgba(248, 113, 113, 0.34);
@@ -66,9 +66,18 @@ body {
   --tier-warning:         #FCD34D;
   --tier-warning-bg:      rgba(245, 158, 11, 0.13);
   --tier-warning-border:  rgba(251, 191, 36, 0.32);
-  --tier-safe:            #6EE7B7;
-  --tier-safe-bg:         rgba(16, 185, 129, 0.14);
-  --tier-safe-border:     rgba(52, 211, 153, 0.32);
+  --tier-safe:            #4F8EF7;
+  --tier-safe-bg:         rgba(79, 142, 247, 0.14);
+  --tier-safe-border:     rgba(79, 142, 247, 0.32);
+
+  /* Hairline controls & tracks */
+  --track-bg:             rgba(148, 187, 255, 0.15);
+  --seg-bg:               rgba(10, 20, 42, 0.78);
+  --seg-active-bg:        rgba(79, 142, 247, 0.20);
+  --seg-active-text:      #F8FAFC;
+  --seg-active-shadow:    0 0 0 1px rgba(79, 142, 247, 0.36);
+  --btn-sapphire-grad:    linear-gradient(135deg, #60A5FA 0%, #3B82F6 100%);
+  --btn-sapphire-hover:   linear-gradient(135deg, #74B3FF 0%, #4F8EF7 100%);
 
   /* Transitions */
   --t-fast:  150ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -98,58 +107,67 @@ body {
   --text-muted:     #475569;
 
   --emerald:        #2563EB;
-  --emerald-glow:   rgba(37, 99, 235, 0.22);
+  --emerald-glow:   rgba(37, 99, 235, 0.24);
   --emerald-dim:    rgba(37, 99, 235, 0.10);
-  --cyan:           #4F46E5;
-  --cyan-glow:      rgba(79, 70, 229, 0.20);
-  --purple:         #7C3AED;
-  --purple-glow:    rgba(124, 58, 237, 0.20);
+  --cyan:           #3B82F6;
+  --cyan-glow:      rgba(59, 130, 246, 0.18);
+  --purple:         #1D4ED8;
+  --purple-glow:    rgba(29, 78, 216, 0.16);
   --warning:        #D97706;
-  --warning-glow:   rgba(217, 119, 6, 0.20);
+  --warning-glow:   rgba(217, 119, 6, 0.16);
   --danger:         #DC2626;
-  --danger-glow:    rgba(220, 38, 38, 0.20);
+  --danger-glow:    rgba(220, 38, 38, 0.16);
 
-  /* Risk Tiers (WCAG AA contrast on light glass) */
-  --tier-critical:        #B91C1C;
+  /* Risk Tiers (WCAG AA contrast on light glass — aligned with Student UI) */
+  --tier-critical:        #DC2626;
   --tier-critical-bg:     rgba(220, 38, 38, 0.10);
-  --tier-critical-border: rgba(220, 38, 38, 0.28);
-  --tier-severe:          #C2410C;
+  --tier-critical-border: rgba(220, 38, 38, 0.26);
+  --tier-severe:          #EA580C;
   --tier-severe-bg:       rgba(234, 88, 12, 0.10);
   --tier-severe-border:   rgba(234, 88, 12, 0.28);
-  --tier-warning:         #A16207;
+  --tier-warning:         #D97706;
   --tier-warning-bg:      rgba(217, 119, 6, 0.10);
   --tier-warning-border:  rgba(217, 119, 6, 0.28);
-  --tier-safe:            #047857;
-  --tier-safe-bg:         rgba(5, 150, 105, 0.10);
-  --tier-safe-border:     rgba(5, 150, 105, 0.28);
+  --tier-safe:            #2563EB;
+  --tier-safe-bg:         rgba(37, 99, 235, 0.10);
+  --tier-safe-border:     rgba(37, 99, 235, 0.28);
+
+  /* Hairline controls & tracks (Light Mode) */
+  --track-bg:             rgba(37, 99, 235, 0.12);
+  --seg-bg:               rgba(235, 242, 255, 0.90);
+  --seg-active-bg:        #FFFFFF;
+  --seg-active-text:      #1D4ED8;
+  --seg-active-shadow:    0 2px 8px rgba(37, 99, 235, 0.14);
+  --btn-sapphire-grad:    linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
+  --btn-sapphire-hover:   linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
 }
 
 :root.light-mode .app-bg {
-  background: radial-gradient(circle at 10% 10%, #DBEAFE 0%, transparent 40%),
-              radial-gradient(circle at 90% 20%, #EDE9FE 0%, transparent 45%),
-              radial-gradient(circle at 50% 80%, #E0E7FF 0%, transparent 50%),
-              linear-gradient(135deg, #F0F4FF 0%, #E6EDFF 100%) !important;
+  background: radial-gradient(circle at 12% 8%, rgba(59, 130, 246, 0.16) 0%, transparent 42%),
+              radial-gradient(circle at 88% 18%, rgba(37, 99, 235, 0.12) 0%, transparent 46%),
+              radial-gradient(circle at 50% 92%, rgba(96, 165, 250, 0.14) 0%, transparent 50%),
+              linear-gradient(145deg, #F2F6FF 0%, #E7F0FF 100%) !important;
 }
 
 :root.light-mode .blob {
   display: block !important;
-  opacity: 0.36 !important;
-  filter: blur(55px) !important;
+  opacity: 0.30 !important;
+  filter: blur(60px) !important;
 }
 
 :root.light-mode .blob-1 {
   width: 540px; height: 540px;
-  background: radial-gradient(circle, rgba(59, 130, 246, 0.28) 0%, rgba(37, 99, 235, 0.06) 60%, transparent 75%) !important;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.24) 0%, rgba(37, 99, 235, 0.05) 60%, transparent 75%) !important;
 }
 
 :root.light-mode .blob-2 {
   width: 480px; height: 480px;
-  background: radial-gradient(circle, rgba(129, 140, 248, 0.24) 0%, rgba(79, 70, 229, 0.05) 60%, transparent 75%) !important;
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.20) 0%, rgba(59, 130, 246, 0.04) 60%, transparent 75%) !important;
 }
 
 :root.light-mode .blob-3 {
   width: 420px; height: 420px;
-  background: radial-gradient(circle, rgba(167, 139, 250, 0.22) 0%, rgba(124, 58, 237, 0.05) 60%, transparent 75%) !important;
+  background: radial-gradient(circle, rgba(147, 197, 253, 0.20) 0%, rgba(59, 130, 246, 0.04) 60%, transparent 75%) !important;
 }
 
 :root.light-mode .glass-a {
@@ -280,14 +298,14 @@ html, body {
 
 .blob-2 {
   width: 400px; height: 400px;
-  background: radial-gradient(circle, rgba(129,140,248,0.35) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(59,130,246,0.32) 0%, transparent 70%);
   top: 20%; right: -150px;
   animation-delay: -4s;
 }
 
 .blob-3 {
   width: 340px; height: 340px;
-  background: radial-gradient(circle, rgba(167,139,250,0.3) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(96,165,250,0.22) 0%, transparent 70%);
   bottom: -100px; left: 30%;
   animation-delay: -8s;
 }
@@ -379,12 +397,12 @@ html, body {
 
 .nav-logo {
   width: 32px; height: 32px;
-  background: linear-gradient(135deg, var(--emerald), var(--cyan));
+  background: var(--btn-sapphire-grad);
   border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 0 16px var(--emerald-glow);
+  box-shadow: 0 4px 14px var(--emerald-glow);
 }
 
 .nav-title {
@@ -438,8 +456,13 @@ html, body {
 }
 
 .nav-link.active {
+  color: var(--emerald);
+  background: var(--emerald-dim);
+  font-weight: 600;
+}
+
+:root:not(.light-mode) .nav-link.active {
   color: var(--text-primary);
-  background: rgba(79,142,247, 0.10);
 }
 
 .nav-link.active::after {
@@ -483,14 +506,14 @@ html, body {
 .nav-avatar {
   width: 36px; height: 36px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #4F8EF7, #6366F1);
+  background: var(--btn-sapphire-grad);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 13px;
   font-weight: 700;
   color: #FFFFFF;
-  box-shadow: 0 0 12px var(--emerald-glow);
+  box-shadow: 0 4px 12px var(--emerald-glow);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -504,19 +527,19 @@ html, body {
   font-size: 14px;
   font-weight: 600;
   color: #FFFFFF;
-  background: linear-gradient(135deg, #4F8EF7, #6366F1);
+  background: var(--btn-sapphire-grad);
   border: none;
   border-radius: 10px;
   cursor: pointer;
   transition: all var(--t-fast);
-  box-shadow: 0 0 20px var(--emerald-glow), 0 2px 8px rgba(0,0,0,0.25);
+  box-shadow: 0 6px 18px var(--emerald-glow), 0 1px 2px rgba(0,0,0,0.16);
   letter-spacing: -0.1px;
 }
 
 .btn-primary:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 0 28px rgba(79,142,247,0.45), 0 4px 12px rgba(0,0,0,0.3);
-  background: linear-gradient(135deg, #6FA8FF, #4F8EF7);
+  box-shadow: 0 8px 22px var(--emerald-glow), 0 3px 10px rgba(0,0,0,0.22);
+  background: var(--btn-sapphire-hover);
 }
 
 .btn-primary:active { transform: translateY(0); }
@@ -888,26 +911,25 @@ label {
 .glow-red     { box-shadow: 0 0 40px var(--danger-glow),  0 2px 20px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.08); }
 .glow-amber   { box-shadow: 0 0 40px var(--warning-glow), 0 2px 20px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.08); }
 
-/* ── Progress Bars ── */
+/* ── Progress Bars (4px hairline pill matching Student UI) ── */
 .progress-bar {
   width: 100%;
-  height: 5px;
-  background: rgba(255,255,255,0.08);
-  border-radius: 3px;
+  height: 4px;
+  background: var(--track-bg);
+  border-radius: 99px;
   overflow: hidden;
   margin-top: 4px;
 }
 
 .progress-fill {
   height: 100%;
-  border-radius: 3px;
-  background: linear-gradient(90deg, var(--emerald), var(--cyan));
-  box-shadow: 0 0 8px var(--emerald-glow);
-  transition: width 0.6s ease;
+  border-radius: 99px;
+  background: var(--emerald);
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.progress-fill.danger  { background: linear-gradient(90deg, var(--danger), #FCA5A5); box-shadow: 0 0 8px var(--danger-glow); }
-.progress-fill.warning { background: linear-gradient(90deg, var(--warning), #FDE68A); box-shadow: 0 0 8px var(--warning-glow); }
+.progress-fill.danger  { background: var(--danger); }
+.progress-fill.warning { background: var(--warning); }
 
 /* ── Section Headers ── */
 h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.5px; color: var(--text-primary); }
@@ -1098,8 +1120,8 @@ h4 { font-size: 15px; font-weight: 600; color: var(--text-primary); }
 
 .glass-tab.active {
   color: #FFFFFF;
-  background: linear-gradient(135deg, #4F8EF7, #6366F1);
-  box-shadow: 0 0 16px var(--emerald-glow);
+  background: var(--btn-sapphire-grad);
+  box-shadow: 0 4px 14px var(--emerald-glow);
   font-weight: 600;
 }
 
@@ -1682,7 +1704,9 @@ details.acc-panel .acc-panel-body {
   }
   .glass-a,
   .glass-b,
-  .glass-c {
+  .glass-c,
+  .quorum-subtabs,
+  .quorum-segmented {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
@@ -2252,6 +2276,290 @@ textarea:focus-visible {
 
 .teacher-touch-btn {
   min-height: 40px;
+}
+
+/* ── Calm Top-Bar Logout Button ── */
+.btn-logout-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+  font-family: inherit;
+}
+.btn-logout-ghost:hover {
+  color: var(--danger);
+  background: var(--tier-critical-bg);
+  border-color: var(--tier-critical-border);
+}
+:root.light-mode .btn-logout-ghost {
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--text-secondary);
+}
+:root.light-mode .btn-logout-ghost:hover {
+  color: var(--danger);
+  background: var(--tier-critical-bg);
+  border-color: var(--tier-critical-border);
+}
+
+/* ── Quorum Signature Hairline Segmented Controls & Sub-Tabs (Student-UI DNA) ── */
+.quorum-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--glass-b);
+  border: 1px solid var(--glass-border);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.quorum-subtabs::-webkit-scrollbar { display: none; }
+
+.quorum-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: inherit;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+.quorum-subtab:hover {
+  color: var(--text-primary);
+  background: rgba(79, 142, 247, 0.07);
+}
+.quorum-subtab.active {
+  background: var(--emerald-dim);
+  color: var(--emerald);
+  border-color: var(--tier-safe-border);
+  font-weight: 600;
+}
+:root:not(.light-mode) .quorum-subtab.active {
+  color: var(--text-primary);
+}
+.quorum-subtab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--emerald);
+  flex-shrink: 0;
+}
+.quorum-subtab-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--glass-c);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.quorum-subtab-count.risk {
+  background: var(--tier-critical-bg);
+  color: var(--tier-critical);
+  border: 1px solid var(--tier-critical-border);
+}
+
+.quorum-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--seg-bg);
+  border: 1px solid var(--glass-border);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.quorum-segmented::-webkit-scrollbar { display: none; }
+
+.quorum-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.quorum-seg-btn:hover {
+  color: var(--text-primary);
+}
+.quorum-seg-btn.active {
+  background: var(--seg-active-bg);
+  color: var(--seg-active-text);
+  font-weight: 600;
+  box-shadow: var(--seg-active-shadow);
+}
+.quorum-seg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* ── Course Bento Hero & Inline 3-Column Metrics Strip ── */
+.quorum-bento-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-top: 14px;
+  border-top: 1px solid var(--glass-inner);
+  font-variant-numeric: tabular-nums;
+}
+.quorum-bento-metric {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 18px;
+  min-width: 0;
+}
+.quorum-bento-metric:first-child { padding-left: 0; }
+.quorum-bento-metric:not(:first-child) { border-left: 1px solid var(--glass-inner); }
+.quorum-bento-metric:last-child { padding-right: 0; }
+
+.quorum-course-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+.quorum-course-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 4px 36px 4px 6px;
+  margin-left: -6px;
+  font-family: inherit;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  cursor: pointer;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  transition: background var(--t-fast), border-color var(--t-fast);
+}
+.quorum-course-select:hover {
+  background: var(--emerald-dim);
+  border-color: var(--tier-safe-border);
+}
+.quorum-course-select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.quorum-date-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 260;
+  width: min(320px, calc(100vw - 24px));
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.teacher-courses-bento {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.teacher-quickstart-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.15fr) 108px auto;
+  gap: 12px;
+  align-items: end;
+}
+
+@media (max-width: 900px) {
+  .teacher-quickstart-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .quorum-bento-metrics {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .quorum-bento-metric {
+    padding: 0;
+  }
+  .quorum-bento-metric:not(:first-child) {
+    border-left: none;
+    border-top: 1px solid var(--glass-inner);
+    padding-top: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .quorum-course-select {
+    font-size: 18px;
+  }
+  .quorum-subtabs,
+  .quorum-segmented {
+    width: 100%;
+  }
+  .quorum-subtab {
+    padding: 8px 12px;
+    min-height: 38px;
+  }
+  .quorum-seg-btn {
+    min-height: 34px;
+  }
+  .quorum-date-popover {
+    position: fixed;
+    top: auto;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+  .btn-logout-ghost {
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 560px) {
+  .teacher-quickstart-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .scan-feed-enter {
