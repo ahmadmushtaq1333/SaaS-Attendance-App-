@@ -36,10 +36,10 @@ if [ "$HAS_EXTERNAL_REDIS" -eq 0 ] && [ "$EMBEDDED_FLAG" != "0" ] && [ "$EMBEDDE
     fi
 fi
 
-# 2. Skip duplicate `migrate` on Railway boot (railway.toml releaseCommand already runs it).
-#    Set RUN_MIGRATIONS_ON_START=1 only if running outside Railway without a release step.
-if [ "${RUN_MIGRATIONS_ON_START:-0}" = "1" ]; then
-    echo "Running migrations..."
+# 2. Ensure pending Django migrations are always applied before Daphne serves traffic.
+#    Idempotent (~0.3s no-op when preDeployCommand already ran them); set RUN_MIGRATIONS_ON_START=0 to opt out.
+if [ "${RUN_MIGRATIONS_ON_START:-1}" != "0" ] && [ "${RUN_MIGRATIONS_ON_START:-1}" != "false" ]; then
+    echo "Applying pending Django migrations..."
     python manage.py migrate --noinput
 fi
 
