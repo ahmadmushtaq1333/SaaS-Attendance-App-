@@ -112,14 +112,21 @@ class AttendanceOverrideView(views.APIView):
             invalidate_session_present_count(session.id)
             invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
             from apps.accounts.services.audit_service import AuditLogService
+            from apps.attendance.session_numbers import get_course_session_number
+            sess_num = get_course_session_number(session)
             AuditLogService.log(
                 actor=request.user,
                 action="attendance_override",
                 target_type="AttendanceSession",
                 target_id=session.id,
-                target_label=f"{session.course.name} ({action} x{len(results['success'])})",
+                target_label=f"{session.course.name} · Session {sess_num} ({action} x{len(results['success'])})",
                 institution=session.course.institution,
-                metadata={"action": action, "student_ids": results["success"][:50]},
+                metadata={
+                    "action": action,
+                    "student_ids": results["success"][:50],
+                    "session_number": sess_num,
+                    "global_session_id": session.id,
+                },
             )
             try:
                 from .services.websocket_service import broadcast_roster_override

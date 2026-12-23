@@ -1,5 +1,7 @@
+import secrets
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
+from shared.admin_scoping import assert_same_admin_scope, is_global_admin
 from .registration_number import derive_registration_number
 
 User = get_user_model()
@@ -102,14 +104,47 @@ class UserAdminSerializer(serializers.ModelSerializer):
             return None
 
     def validate(self, attrs):
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
         role = attrs.get("role", getattr(self.instance, 'role', 'student'))
         institution = attrs.get("institution", getattr(self.instance, 'institution', None))
+        department = attrs.get("department", getattr(self.instance, 'department', None))
         section = attrs.get("section", getattr(self.instance, 'section', None))
+
+        # Prevent privilege escalation: only global admins can create or promote admin accounts
+        if actor and actor.is_authenticated and not is_global_admin(actor):
+            if role == "admin" and (self.instance is None or attrs.get("role") == "admin"):
+                raise serializers.ValidationError(
+                    {"role": "Only global administrators can create or assign admin accounts."}
+                )
 
         if role == "student" and section:
             institution = section.get_institution()
+            department = section.get_department()
             attrs["institution"] = None
             attrs["department"] = None
+        elif department and not institution:
+            institution = department.institution
+
+        # Enforce multi-tenant isolation on write operations
+        if actor and actor.is_authenticated and not getattr(actor, "is_superuser", False):
+            target_inst_id = institution.id if institution else None
+            target_dept_id = department.id if department else None
+            if getattr(actor, "institution_id", None) is not None and target_inst_id is not None:
+                assert_same_admin_scope(
+                    actor,
+                    institution_id=target_inst_id,
+                    department_id=target_dept_id if getattr(actor, "department_id", None) is not None else None,
+                )
+            elif getattr(actor, "institution_id", None) is not None and (section or department or institution):
+                assert_same_admin_scope(actor, institution_id=target_inst_id, department_id=target_dept_id)
+            elif getattr(actor, "institution_id", None) is not None and self.instance is None:
+                # Scoped admin creating a user without specifying an institution -> bind automatically
+                attrs["institution"] = actor.institution
+                institution = actor.institution
+                if getattr(actor, "department_id", None) is not None and role == "teacher":
+                    attrs["department"] = actor.department
+                    department = actor.department
 
         # Only validate email domain if the email field is actually being changed
         # (skip during updates where email is unchanged to avoid false rejections)
@@ -169,7 +204,7 @@ class UserAdminSerializer(serializers.ModelSerializer):
         if password:
             user.set_password(password)
         else:
-            user.set_password("password123")
+            user.set_password(secrets.token_urlsafe(12))
         user.save()
         return user
 

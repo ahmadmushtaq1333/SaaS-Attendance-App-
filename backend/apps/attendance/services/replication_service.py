@@ -14,6 +14,7 @@ from django.db.models import Count
 from django.utils import timezone
 
 from apps.attendance.models import AttendanceRecord, AttendanceSession
+from apps.attendance.session_numbers import build_course_session_number_map, get_course_session_number
 from apps.courses.models import Course, CourseLink, Enrollment
 
 
@@ -91,6 +92,7 @@ class AttendanceReplicationService:
 
         if normalized_strategy == "ask" and same_day_sessions:
             local_date = timezone.localtime(resolved_start_time).date().isoformat()
+            num_map = build_course_session_number_map([target_course.id])
             return {
                 "status": "conflict",
                 "reason": "session_already_exists",
@@ -99,6 +101,7 @@ class AttendanceReplicationService:
                 "existing_sessions": [
                     {
                         "id": s.id,
+                        "session_number": num_map.get(s.id),
                         "start_time": s.start_time.isoformat(),
                         "present_count": s.present_count,
                         "is_replicated": s.is_replicated,
@@ -187,6 +190,7 @@ class AttendanceReplicationService:
             "status": "success",
             "action_taken": action_taken,
             "target_session_id": target_session.id,
+            "target_session_number": get_course_session_number(target_session),
             "target_course_id": target_course.id,
             "target_course_name": target_course.name,
             "target_start_time": target_session.start_time.isoformat(),

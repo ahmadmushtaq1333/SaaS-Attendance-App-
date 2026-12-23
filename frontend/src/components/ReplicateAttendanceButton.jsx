@@ -315,7 +315,7 @@ export default function ReplicateAttendanceButton({
                 </h2>
                 <p style={{ color: "var(--text-muted)", fontSize: 13, marginTop: 6, lineHeight: 1.5, marginBottom: 0 }}>
                   {done
-                    ? `${done.records_cloned} student record${done.records_cloned !== 1 ? "s" : ""} ${actionVerb} ${done.target_course_name}.`
+                    ? `${done.records_cloned} student record${done.records_cloned !== 1 ? "s" : ""} ${actionVerb} ${done.target_course_name}${done.target_session_number ? ` (Session ${done.target_session_number})` : ""}.`
                     : conflictData
                     ? `${selectedCourse?.name} already has ${existingSessions.length} session${existingSessions.length > 1 ? "s" : ""} on that date. Choose how to proceed:`
                     : "Select a subject and date to copy attendance."}
@@ -375,7 +375,7 @@ export default function ReplicateAttendanceButton({
                     >
                       {existingSessions.map((s, idx) => (
                         <option key={s.id} value={s.id}>
-                          Class #{idx + 1} · {formatLocalDate(s.start_time)} · {s.present_count} present
+                          Session {s.session_number ?? idx + 1} · {formatLocalDate(s.start_time)} · {s.present_count} present
                         </option>
                       ))}
                     </select>

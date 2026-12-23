@@ -226,25 +226,37 @@ export async function exportAttendanceExcel(report, courses = [], activeCourseId
   ws.autoFilter = { from: { row: r, column: 1 }, to: { row: r, column: totalCols } };
   r++;
 
+  const fullMatrixExport = !options.singleSessionId;
+  const sanitizeSpreadsheetCell = (val) => {
+    const str = String(val ?? "");
+    return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  };
+
   let pctSum = 0;
   students.forEach((s, idx) => {
     ws.getRow(r).height = 18;
     const attended = sessions.filter((sess) => s.sessions?.[String(sess.id)] === true).length;
-    const pct = sessions.length > 0 ? (attended / sessions.length) * 100 : 0;
+    const rawPct = sessions.length > 0 ? (attended / sessions.length) * 100 : 0;
+    const isCleared = Boolean(fullMatrixExport && s.is_cleared && rawPct < threshold);
+    const pct = isCleared ? threshold : rawPct;
     pctSum += pct;
-    const isClear = pct >= threshold;
-    const statusLabel = isClear ? "Clear" : "Short";
+    const isClear = isCleared || pct >= threshold;
+    const statusLabel = isCleared
+      ? `Cleared (Actual: ${rawPct.toFixed(1)}%)`
+      : isClear
+      ? "Clear"
+      : "Short";
 
     const cNum = ws.getCell(r, 1);
     cNum.value = idx + 1;
     applyStyle(cNum, { f: fill(WHITE), fnt: font({ hex: DARK, sz: 10 }), aln: align("center", "middle"), brdr: thinBorder });
 
     const cReg = ws.getCell(r, 2);
-    cReg.value = getStudentRegNo(s);
+    cReg.value = sanitizeSpreadsheetCell(getStudentRegNo(s));
     applyStyle(cReg, { f: fill(WHITE), fnt: font({ hex: DARK, sz: 10 }), aln: align("left", "middle"), brdr: thinBorder });
 
     const cName = ws.getCell(r, 3);
-    cName.value = s.full_name || getStudentRegNo(s);
+    cName.value = sanitizeSpreadsheetCell(s.full_name || getStudentRegNo(s));
     applyStyle(cName, { f: fill(WHITE), fnt: font({ hex: DARK, sz: 10 }), aln: align("left", "middle"), brdr: thinBorder });
 
     let colIdx = 4;
@@ -356,10 +368,12 @@ export function exportAttendanceCsv(report, activeCourseId, options = {}) {
   const threshold = Number(report.threshold || 75);
 
   const escapeCsv = (val) => {
-    const str = String(val ?? "");
+    let str = String(val ?? "");
+    if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
     if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
     return str;
   };
+  const fullMatrixExport = !options.singleSessionId;
 
   const headers = [
     "#",
@@ -376,8 +390,14 @@ export function exportAttendanceCsv(report, activeCourseId, options = {}) {
   const rows = [headers.map(escapeCsv).join(",")];
   students.forEach((st, idx) => {
     const attended = sessions.filter((sess) => st.sessions?.[String(sess.id)] === true).length;
-    const pct = sessions.length > 0 ? (attended / sessions.length) * 100 : 0;
-    const statusLabel = pct >= threshold ? "Clear" : "Short";
+    const rawPct = sessions.length > 0 ? (attended / sessions.length) * 100 : 0;
+    const isCleared = Boolean(fullMatrixExport && st.is_cleared && rawPct < threshold);
+    const pct = isCleared ? threshold : rawPct;
+    const statusLabel = isCleared
+      ? `Cleared (Actual: ${rawPct.toFixed(1)}%)`
+      : pct >= threshold
+      ? "Clear"
+      : "Short";
     rows.push(
       [
         idx + 1,

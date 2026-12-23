@@ -1,15 +1,20 @@
-import { AlertOctagon, AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
+import { AlertOctagon, AlertTriangle, CheckCircle2, ShieldAlert, ShieldCheck } from "lucide-react";
 import { getTierForPercentage, RISK_TIERS } from "../../constants/riskTiers";
 
 const TIER_ICONS = {
   CRITICAL: AlertOctagon,
   SEVERE: ShieldAlert,
   WARNING: AlertTriangle,
+  CLEARED: ShieldCheck,
   SAFE: CheckCircle2,
 };
 
-export default function TierBadge({ tierKey, percentage, compact = false }) {
-  const cfg = tierKey ? RISK_TIERS[tierKey] || RISK_TIERS.SAFE : getTierForPercentage(percentage);
+export default function TierBadge({ tierKey, percentage, isCleared = false, compact = false }) {
+  const cfg = isCleared
+    ? RISK_TIERS.CLEARED
+    : tierKey
+    ? RISK_TIERS[tierKey] || RISK_TIERS.SAFE
+    : getTierForPercentage(percentage);
   const Icon = TIER_ICONS[cfg.key] || CheckCircle2;
 
   return (

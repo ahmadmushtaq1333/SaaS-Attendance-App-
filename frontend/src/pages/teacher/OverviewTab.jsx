@@ -82,7 +82,7 @@ export default function OverviewTab({
             </h1>
             <p style={{ color: "var(--text-secondary)", margin: 0, fontSize: 13 }}>
               {activeSession
-                ? `Live session running for ${activeSession.course_name || "your course"} (${formatTime(sessionTimeLeft)} left).`
+                ? `Live session running for ${activeSession.course_name || "your course"}${activeSession.session_number ? ` · Session ${activeSession.session_number}` : ""} (${formatTime(sessionTimeLeft)} left).`
                 : "Ready for class — launch a live QR session or review at-risk students below."}
             </p>
           </div>

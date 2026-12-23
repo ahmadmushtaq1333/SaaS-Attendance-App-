@@ -1,4 +1,7 @@
 export const ATTENDANCE_THRESHOLD = 75;
+export const MAX_CLEARANCE_MARGIN = 5;
+export const DEFAULT_CLEARANCE_MARGIN = 4;
+export const CLEARANCE_MARGIN_OPTIONS = [2, 3, 4, 5];
 
 /**
  * Single source of truth for attendance risk tiers across Overview, Live, Alerts,
@@ -39,6 +42,17 @@ export const RISK_TIERS = {
     badgeClass: "badge-warning",
     barClass: "warning",
   },
+  CLEARED: {
+    key: "CLEARED",
+    label: "Cleared (75%)",
+    shortLabel: "Cleared",
+    color: "var(--tier-safe)",
+    bg: "var(--tier-safe-bg)",
+    border: "var(--tier-safe-border)",
+    solidBg: "#0F766E",
+    badgeClass: "badge-good",
+    barClass: "",
+  },
   SAFE: {
     key: "SAFE",
     label: "Good (>= 75%)",
@@ -52,10 +66,21 @@ export const RISK_TIERS = {
   },
 };
 
-export function getTierForPercentage(pct) {
+export function getTierForPercentage(pct, isCleared = false) {
+  if (isCleared) return RISK_TIERS.CLEARED;
   const value = Number(pct) || 0;
   if (value < 25) return RISK_TIERS.CRITICAL;
   if (value < 50) return RISK_TIERS.SEVERE;
   if (value < ATTENDANCE_THRESHOLD) return RISK_TIERS.WARNING;
   return RISK_TIERS.SAFE;
+}
+
+export function isBorderlineWithinMargin(student, margin = DEFAULT_CLEARANCE_MARGIN, totalSessions = 1) {
+  if (!student || student.is_cleared || totalSessions <= 0) return false;
+  const rawPct =
+    typeof student.raw_attendance_percentage === "number"
+      ? student.raw_attendance_percentage
+      : Number(student.attendance_percentage) || 0;
+  const lower = ATTENDANCE_THRESHOLD - Number(margin);
+  return rawPct >= lower - 1e-9 && rawPct < ATTENDANCE_THRESHOLD - 1e-9;
 }

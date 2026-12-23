@@ -156,12 +156,18 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
               <tbody>
                 {students.map((st) => {
                   const pct = st.attendance_percentage ?? 0;
-                  const statusBadge =
-                    pct >= 80
-                      ? { label: "Good", cls: "badge-good" }
-                      : pct >= 75
-                        ? { label: "Watch", cls: "badge-warning" }
-                        : { label: st.tier || "At Risk", cls: "badge-defaulter" };
+                  const isCleared = Boolean(st.is_cleared);
+                  const rawPct =
+                    typeof st.raw_attendance_percentage === "number"
+                      ? st.raw_attendance_percentage
+                      : pct;
+                  const statusBadge = isCleared
+                    ? { label: "Cleared", cls: "badge-good" }
+                    : pct >= 80
+                    ? { label: "Good", cls: "badge-good" }
+                    : pct >= 75
+                    ? { label: "Watch", cls: "badge-warning" }
+                    : { label: st.tier || "At Risk", cls: "badge-defaulter" };
                   return (
                     <tr key={st.id}>
                       <td style={{ fontWeight: 600 }}>{st.full_name || st.email.split("@")[0]}</td>
@@ -169,7 +175,14 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
                       <td>
                         {st.attended_count} / {report.total_sessions}
                       </td>
-                      <td style={{ fontWeight: 700 }}>{pct}%</td>
+                      <td style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                        {Number(pct).toFixed(1)}%
+                        {isCleared && (
+                          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>
+                            Actual: {rawPct.toFixed(1)}%
+                          </div>
+                        )}
+                      </td>
                       <td>
                         <span className={`badge ${statusBadge.cls}`}>{statusBadge.label}</span>
                       </td>

@@ -12,9 +12,13 @@ from apps.accounts.permissions import IsTeacher
 from apps.accounts.registration_number import derive_registration_number
 from apps.accounts.services.audit_service import AuditLogService
 from apps.attendance.models import AttendanceRecord, AttendanceSession
+from apps.attendance.session_numbers import get_course_session_number
 from apps.courses.models import Course, CourseInstructor, Enrollment
 from shared.admin_scoping import scope_for_admin
-from shared.attendance_utils import calculate_attendance_percentage, calculate_attendance_safety
+from shared.attendance_utils import (
+    calculate_attendance_percentage,
+    resolve_effective_attendance,
+)
 from shared.background_tasks import dispatch_celery_or_thread, get_background_task_status
 from shared.cache_utils import (
     attach_etag_headers,
@@ -167,6 +171,8 @@ class CourseReportView(APIView):
 
         students_report = []
         defaulters_list = []
+        cleared_count = 0
+        borderline_count = 0
 
         for enrollment in enrollments:
             student = enrollment.student
@@ -178,10 +184,23 @@ class CourseReportView(APIView):
                 if is_present:
                     attended_count += 1
 
-            safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
-            pct = safety["attendance_percentage"]
+            eff = resolve_effective_attendance(
+                attended_count,
+                total_sessions,
+                clearance=getattr(enrollment, "attendance_clearance", None),
+                target_pct=ATTENDANCE_THRESHOLD,
+            )
+            pct = eff["attendance_percentage"]
             reg_no = student.registration_number or derive_registration_number(student.email)
-            tier = get_tier_for_percentage(pct) if total_sessions > 0 else None
+            tier = (
+                None
+                if (total_sessions == 0 or eff["is_cleared"])
+                else get_tier_for_percentage(pct)
+            )
+            if eff["is_cleared"]:
+                cleared_count += 1
+            elif eff["is_borderline"]:
+                borderline_count += 1
 
             student_data = {
                 "id": student.id,
@@ -190,9 +209,14 @@ class CourseReportView(APIView):
                 "registration_number": reg_no,
                 "attended_count": attended_count,
                 "attendance_percentage": pct,
-                "safe_to_miss": safety["safe_to_miss"],
-                "needed_to_recover": safety["needed_to_recover"],
-                "safety_status": safety["status"],
+                "raw_attendance_percentage": eff["raw_attendance_percentage"],
+                "is_cleared": eff["is_cleared"],
+                "clearance": eff["clearance"],
+                "is_borderline": eff["is_borderline"],
+                "gap_to_threshold": eff["gap_to_threshold"],
+                "safe_to_miss": eff["safe_to_miss"],
+                "needed_to_recover": eff["needed_to_recover"],
+                "safety_status": eff["status"],
                 "last_notified_at": last_notified_map.get(student.id),
                 "sessions": student_sessions,
                 "tier": tier,
@@ -217,6 +241,8 @@ class CourseReportView(APIView):
             "instructor_names": instructor_names,
             "threshold": ATTENDANCE_THRESHOLD,
             "total_sessions": total_sessions,
+            "cleared_count": cleared_count,
+            "borderline_count": borderline_count,
             "session_list": session_list,
             "students": students_report,
             "defaulters_list": defaulters_list,
@@ -287,6 +313,7 @@ class TeacherOverviewView(APIView):
                 "id": active_sess.id,
                 "course": active_sess.course_id,
                 "course_name": active_sess.course.name,
+                "session_number": get_course_session_number(active_sess),
                 "topic": active_sess.topic,
                 "is_paused": active_sess.is_paused,
                 "start_time": active_sess.start_time.isoformat(),
@@ -319,9 +346,15 @@ class TeacherOverviewView(APIView):
             pct_sum = 0.0
             for enr in enrollments:
                 attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
-                pct = calculate_attendance_percentage(attended, c_total)
+                eff = resolve_effective_attendance(
+                    attended,
+                    c_total,
+                    clearance=getattr(enr, "attendance_clearance", None),
+                    target_pct=ATTENDANCE_THRESHOLD,
+                )
+                pct = eff["attendance_percentage"]
                 pct_sum += pct
-                tier = get_tier_for_percentage(pct) if c_total > 0 else None
+                tier = None if (c_total == 0 or eff["is_cleared"]) else get_tier_for_percentage(pct)
                 if tier:
                     c_at_risk += 1
                     at_risk_student_ids.add(enr.student_id)
@@ -385,7 +418,9 @@ class StudentCourseProfileView(APIView):
         if not course:
             return Response({"error": "Course not found or access denied"}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollment = Enrollment.objects.select_related("student").filter(
+        enrollment = Enrollment.objects.select_related(
+            "student", "attendance_clearance", "attendance_clearance__cleared_by"
+        ).filter(
             course=course, student_id=student_id
         ).first()
         if not enrollment:
@@ -416,8 +451,17 @@ class StudentCourseProfileView(APIView):
             })
 
         total_sessions = len(sessions)
-        safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
-        tier = get_tier_for_percentage(safety["attendance_percentage"]) if total_sessions > 0 else None
+        eff = resolve_effective_attendance(
+            attended_count,
+            total_sessions,
+            clearance=getattr(enrollment, "attendance_clearance", None),
+            target_pct=ATTENDANCE_THRESHOLD,
+        )
+        tier = (
+            None
+            if (total_sessions == 0 or eff["is_cleared"])
+            else get_tier_for_percentage(eff["attendance_percentage"])
+        )
 
         logs = [
             {
@@ -443,12 +487,17 @@ class StudentCourseProfileView(APIView):
             },
             "total_sessions": total_sessions,
             "attended_count": attended_count,
-            "attendance_percentage": safety["attendance_percentage"],
+            "attendance_percentage": eff["attendance_percentage"],
+            "raw_attendance_percentage": eff["raw_attendance_percentage"],
+            "is_cleared": eff["is_cleared"],
+            "clearance": eff["clearance"],
+            "is_borderline": eff["is_borderline"],
+            "gap_to_threshold": eff["gap_to_threshold"],
             "tier": tier,
-            "safe_to_miss": safety["safe_to_miss"],
-            "needed_to_recover": safety["needed_to_recover"],
-            "safety_status": safety["status"],
-            "safety_message": safety["message"],
+            "safe_to_miss": eff["safe_to_miss"],
+            "needed_to_recover": eff["needed_to_recover"],
+            "safety_status": eff["status"],
+            "safety_message": eff["message"],
             "session_log": session_log,
             "notification_logs": logs,
         })
@@ -493,8 +542,13 @@ class BulkNotifyTierView(APIView):
             if filter_ids is not None and enr.student_id not in filter_ids:
                 continue
             attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
-            pct = calculate_attendance_percentage(attended, total_sessions)
-            if get_tier_for_percentage(pct) == tier:
+            eff = resolve_effective_attendance(
+                attended,
+                total_sessions,
+                clearance=getattr(enr, "attendance_clearance", None),
+                target_pct=ATTENDANCE_THRESHOLD,
+            )
+            if not eff["is_cleared"] and get_tier_for_percentage(eff["attendance_percentage"]) == tier:
                 tier_students.append(enr.student)
 
         if not tier_students:
@@ -661,14 +715,27 @@ class NotifyStudentView(APIView):
         # Determine current tier for logging
         sessions = AttendanceSession.objects.filter(course=course)
         total_sessions = sessions.count()
-        enrollment = Enrollment.objects.filter(student=student, course=course).first()
+        enrollment = Enrollment.objects.select_related("attendance_clearance").filter(
+            student=student, course=course
+        ).first()
         if not enrollment:
             return Response({"error": "Student is not enrolled in this course."}, status=status.HTTP_404_NOT_FOUND)
         if total_sessions == 0:
             return Response({"error": "No sessions recorded for this course yet."}, status=status.HTTP_400_BAD_REQUEST)
 
         attended = AttendanceRecord.objects.filter(enrollment=enrollment, session__deleted_at__isnull=True).count()
-        pct = calculate_attendance_percentage(attended, total_sessions)
+        eff = resolve_effective_attendance(
+            attended,
+            total_sessions,
+            clearance=getattr(enrollment, "attendance_clearance", None),
+            target_pct=ATTENDANCE_THRESHOLD,
+        )
+        if eff["is_cleared"]:
+            return Response(
+                {"error": "Student has been cleared to 75% and cannot be sent an attendance warning."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        pct = eff["attendance_percentage"]
         tier = get_tier_for_percentage(pct)
         if not tier:
             return Response({"error": "Student is currently at or above the 75% attendance threshold."}, status=status.HTTP_400_BAD_REQUEST)
@@ -747,12 +814,16 @@ class NotifyStudentView(APIView):
 
 class AsyncTaskStatusView(APIView):
     """
-    Checks the status and result of an asynchronous background Celery task.
+    Checks the status and result of an asynchronous background task.
+    Restricted to teachers and administrators (students cannot poll task IDs).
     GET /api/reports/task-status/<task_id>/
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request, task_id):
+        user = request.user
+        if user.role not in ("teacher", "admin") and not user.is_staff:
+            return Response({"error": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         if not task_id:
             return Response({"error": "task_id is required"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -870,7 +941,9 @@ class StudentAttendanceReportView(APIView):
 
         student = request.user
         enrollments = list(
-            Enrollment.objects.filter(student=student).select_related("course", "course__institution")
+            Enrollment.objects.filter(student=student).select_related(
+                "course", "course__institution", "attendance_clearance", "attendance_clearance__cleared_by"
+            )
         )
         if not enrollments:
             return Response({"courses": []})
@@ -901,7 +974,12 @@ class StudentAttendanceReportView(APIView):
             total_sessions = course_session_counts.get(course.id, 0)
             attended_count = enrollment_attended_counts.get(enrollment.id, 0)
 
-            safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+            eff = resolve_effective_attendance(
+                attended_count,
+                total_sessions,
+                clearance=getattr(enrollment, "attendance_clearance", None),
+                target_pct=ATTENDANCE_THRESHOLD,
+            )
 
             summary.append({
                 "course_id": course.id,
@@ -909,12 +987,15 @@ class StudentAttendanceReportView(APIView):
                 "institution_name": course.institution.name if course.institution else None,
                 "total_sessions": total_sessions,
                 "attended_count": attended_count,
-                "attendance_percentage": safety["attendance_percentage"],
-                "is_at_risk": safety["attendance_percentage"] < ATTENDANCE_THRESHOLD and total_sessions > 0,
-                "safe_to_miss": safety["safe_to_miss"],
-                "needed_to_recover": safety["needed_to_recover"],
-                "safety_status": safety["status"],
-                "safety_message": safety["message"],
+                "attendance_percentage": eff["attendance_percentage"],
+                "raw_attendance_percentage": eff["raw_attendance_percentage"],
+                "is_cleared": eff["is_cleared"],
+                "clearance": eff["clearance"],
+                "is_at_risk": (not eff["is_cleared"]) and eff["attendance_percentage"] < ATTENDANCE_THRESHOLD and total_sessions > 0,
+                "safe_to_miss": eff["safe_to_miss"],
+                "needed_to_recover": eff["needed_to_recover"],
+                "safety_status": eff["status"],
+                "safety_message": eff["message"],
             })
 
         return Response({"courses": summary})
@@ -936,7 +1017,9 @@ class StudentCourseDetailView(APIView):
             )
 
         try:
-            enrollment = Enrollment.objects.select_related("course", "course__institution").get(
+            enrollment = Enrollment.objects.select_related(
+                "course", "course__institution", "attendance_clearance", "attendance_clearance__cleared_by"
+            ).get(
                 student=student, course_id=pk
             )
         except Enrollment.DoesNotExist:
@@ -974,7 +1057,12 @@ class StudentCourseDetailView(APIView):
 
         total_sessions = len(sessions)
         attended_count = len(attended_session_ids)
-        safety = calculate_attendance_safety(attended_count, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+        eff = resolve_effective_attendance(
+            attended_count,
+            total_sessions,
+            clearance=getattr(enrollment, "attendance_clearance", None),
+            target_pct=ATTENDANCE_THRESHOLD,
+        )
 
         return Response({
             "course_id": course.id,
@@ -982,11 +1070,14 @@ class StudentCourseDetailView(APIView):
             "institution_name": course.institution.name if course.institution else None,
             "total_sessions": total_sessions,
             "attended_count": attended_count,
-            "attendance_percentage": safety["attendance_percentage"],
-            "is_at_risk": safety["attendance_percentage"] < ATTENDANCE_THRESHOLD and total_sessions > 0,
-            "safe_to_miss": safety["safe_to_miss"],
-            "needed_to_recover": safety["needed_to_recover"],
-            "safety_status": safety["status"],
-            "safety_message": safety["message"],
+            "attendance_percentage": eff["attendance_percentage"],
+            "raw_attendance_percentage": eff["raw_attendance_percentage"],
+            "is_cleared": eff["is_cleared"],
+            "clearance": eff["clearance"],
+            "is_at_risk": (not eff["is_cleared"]) and eff["attendance_percentage"] < ATTENDANCE_THRESHOLD and total_sessions > 0,
+            "safe_to_miss": eff["safe_to_miss"],
+            "needed_to_recover": eff["needed_to_recover"],
+            "safety_status": eff["status"],
+            "safety_message": eff["message"],
             "session_log": session_log,
         })

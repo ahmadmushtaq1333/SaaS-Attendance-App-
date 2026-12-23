@@ -326,10 +326,10 @@ class AdminStatsView(APIView):
                     "records_count": sum_pres,
                 })
 
-        # ── At-risk students (<75% in at least one course with >=1 session) ───
+        # ── At-risk students (<75% in at least one course with >=1 session, excluding cleared) ───
         at_risk_student_ids = set()
         enrollments = (
-            Enrollment.objects.filter(course__in=courses_qs)
+            Enrollment.objects.filter(course__in=courses_qs, attendance_clearance__isnull=True)
             .values("id", "student_id", "course_id")
         )
         course_session_totals = dict(
@@ -458,23 +458,31 @@ class NotificationsView(APIView):
                 })
 
         elif user.role == "teacher":
-            live_sessions = AttendanceSession.objects.filter(
-                course__course_instructors__instructor=user,
-                is_replicated=False,
-                expiry_time__gt=now,
-            ).select_related("course")
-            for sess in live_sessions[:3]:
+            from apps.attendance.session_numbers import build_course_session_number_map
+            live_sessions = list(
+                AttendanceSession.objects.filter(
+                    course__course_instructors__instructor=user,
+                    is_replicated=False,
+                    expiry_time__gt=now,
+                ).select_related("course")[:3]
+            )
+            sess_num_map = build_course_session_number_map([s.course_id for s in live_sessions])
+            for sess in live_sessions:
+                sess_num = sess_num_map.get(sess.id)
+                label = f"{sess.course.name} · Session {sess_num}" if sess_num else sess.course.name
                 items.append({
                     "id": f"teacher-live-{sess.id}",
                     "type": "info",
-                    "title": f"Live session: {sess.course.name}",
+                    "title": f"Live: {label}",
                     "subtitle": "QR rotation window is currently active",
                     "target_view": "dashboard",
                     "timestamp": sess.start_time.isoformat(),
                 })
 
         elif user.role == "student":
-            enrollments = list(Enrollment.objects.filter(student=user).select_related("course"))
+            enrollments = list(
+                Enrollment.objects.filter(student=user, attendance_clearance__isnull=True).select_related("course")
+            )
             if enrollments:
                 course_ids = [e.course_id for e in enrollments]
                 enr_ids = [e.id for e in enrollments]

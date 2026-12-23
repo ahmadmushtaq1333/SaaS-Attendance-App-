@@ -1049,12 +1049,17 @@ export default function StudentDashboard({
               {filteredCourses.map((course) => {
                 const total = course.total_sessions || 0;
                 const attended = course.attended_count || 0;
+                const isCleared = Boolean(course.is_cleared);
                 const pct = total > 0 ? Number(course.attendance_percentage) : 0;
+                const rawPct =
+                  typeof course.raw_attendance_percentage === "number"
+                    ? course.raw_attendance_percentage
+                    : pct;
                 const displayPct = total > 0 ? `${pct % 1 === 0 ? pct : pct.toFixed(1)}%` : "—";
                 const accentColor =
                   total === 0
                     ? "var(--text-muted)"
-                    : pct >= 75
+                    : isCleared || pct >= 75
                     ? "var(--emerald)"
                     : "var(--tier-critical)";
                 const safety = calculateSafetyMetrics(attended, total, 75);
@@ -1062,12 +1067,14 @@ export default function StudentDashboard({
                 const statusCopy =
                   total === 0
                     ? "No sessions yet"
+                    : isCleared
+                    ? `Cleared to 75% · Actual: ${rawPct.toFixed(1)}% (${attended} / ${total} ${sessionWord})`
                     : safety.status === "safe"
                     ? `${attended} / ${total} ${sessionWord} · Can miss ${safety.safeToMiss}`
                     : safety.status === "edge"
                     ? `${attended} / ${total} ${sessionWord} · On track`
                     : `Attend next ${safety.neededToRecover} ${safety.neededToRecover === 1 ? "class" : "classes"} · ${attended} / ${total} ${sessionWord}`;
-                const highlightMeta = total > 0 && (safety.status === "warning" || safety.status === "critical");
+                const highlightMeta = total > 0 && !isCleared && (safety.status === "warning" || safety.status === "critical");
 
                 return (
                   <button
@@ -1110,16 +1117,33 @@ export default function StudentDashboard({
                       </div>
                       <div
                         style={{
-                          fontSize: 26,
-                          fontWeight: 700,
-                          lineHeight: 1.05,
-                          letterSpacing: "-0.03em",
-                          color: accentColor,
-                          fontVariantNumeric: "tabular-nums",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "flex-end",
+                          gap: 4,
                           flexShrink: 0,
                         }}
                       >
-                        {displayPct}
+                        <div
+                          style={{
+                            fontSize: 26,
+                            fontWeight: 700,
+                            lineHeight: 1.05,
+                            letterSpacing: "-0.03em",
+                            color: accentColor,
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {displayPct}
+                        </div>
+                        {isCleared && (
+                          <span
+                            className="badge badge-good"
+                            style={{ fontSize: 10.5, padding: "2px 8px" }}
+                          >
+                            Cleared
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1173,18 +1197,26 @@ export default function StudentDashboard({
         const total = selectedCourse.total_sessions || 0;
         const attended = selectedCourse.attended_count || 0;
         const missed = Math.max(0, total - attended);
-        const pct = total > 0 ? Number(selectedCourse.attendance_percentage) : 0;
+        const isCleared = Boolean(courseDetail?.is_cleared ?? selectedCourse.is_cleared);
+        const pct = total > 0 ? Number(courseDetail?.attendance_percentage ?? selectedCourse.attendance_percentage) : 0;
+        const rawPct =
+          typeof (courseDetail?.raw_attendance_percentage ?? selectedCourse.raw_attendance_percentage) === "number"
+            ? (courseDetail?.raw_attendance_percentage ?? selectedCourse.raw_attendance_percentage)
+            : pct;
+        const clearanceInfo = courseDetail?.clearance ?? selectedCourse.clearance;
         const displayPct = total > 0 ? `${pct % 1 === 0 ? pct : pct.toFixed(1)}%` : "—";
         const accentColor =
           total === 0
             ? "var(--text-muted)"
-            : pct >= 75
+            : isCleared || pct >= 75
             ? "var(--emerald)"
             : "var(--tier-critical)";
         const safety = calculateSafetyMetrics(attended, total, 75);
         const standingText =
           total === 0
             ? "No sessions recorded yet"
+            : isCleared
+            ? `Cleared to 75% · Actual: ${rawPct.toFixed(1)}%${clearanceInfo?.reason ? ` (${clearanceInfo.reason})` : ""}`
             : safety.status === "safe"
             ? `Can miss ${safety.safeToMiss} ${safety.safeToMiss === 1 ? "class" : "classes"}`
             : safety.status === "edge"
@@ -1207,10 +1239,17 @@ export default function StudentDashboard({
                   </h2>
                 </div>
                 <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                  <div style={{ fontSize: 34, fontWeight: 700, lineHeight: 1, letterSpacing: "-0.035em", color: accentColor }}>
-                    {displayPct}
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
+                    {isCleared && (
+                      <span className="badge badge-good" style={{ fontSize: 11, padding: "2px 9px" }}>
+                        Cleared
+                      </span>
+                    )}
+                    <div style={{ fontSize: 34, fontWeight: 700, lineHeight: 1, letterSpacing: "-0.035em", color: accentColor }}>
+                      {displayPct}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, fontWeight: 500, color: total > 0 && pct < 75 ? accentColor : "var(--text-muted)", marginTop: 6 }}>
+                  <div style={{ fontSize: 12, fontWeight: 500, color: total > 0 && !isCleared && pct < 75 ? accentColor : "var(--text-muted)", marginTop: 6 }}>
                     {standingText}
                   </div>
                 </div>

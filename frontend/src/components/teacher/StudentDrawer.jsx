@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  X, Mail, Calendar, Send, CheckCircle2, XCircle, RefreshCw, AlertCircle, Clock, ShieldCheck
+  X, Mail, Calendar, Send, CheckCircle2, XCircle, RefreshCw, AlertCircle, Clock, ShieldCheck, RotateCcw
 } from "lucide-react";
 import API from "../../services/api";
 import AnimatedPresence from "../ui/AnimatedPresence";
+import ConfirmModal from "../ui/ConfirmModal";
 import { SkeletonBlock } from "../ui/Skeleton";
 import ProgressRing from "../ProgressRing";
 import TierBadge from "./TierBadge";
@@ -27,6 +28,9 @@ export default function StudentDrawer({
   const [customNote, setCustomNote] = useState("");
   const [sendingNotice, setSendingNotice] = useState(false);
   const [cooldownInfo, setCooldownInfo] = useState(null);
+  const [clearanceReason, setClearanceReason] = useState("Borderline grace");
+  const [clearing, setClearing] = useState(false);
+  const [revokeConfirmOpen, setRevokeConfirmOpen] = useState(false);
 
   const fetchProfile = useCallback(async ({ silent = false } = {}) => {
     if (!courseId || !studentId) return;
@@ -101,8 +105,50 @@ export default function StudentDrawer({
     }
   };
 
+  const handleGrantClearance = async () => {
+    setClearing(true);
+    try {
+      await API.post("/attendance/clearance/", {
+        course_id: courseId,
+        student_id: studentId,
+        margin: 5,
+        reason: clearanceReason.trim(),
+      });
+      toast.success("Student cleared to 75%.");
+      await fetchProfile({ silent: true });
+      onAttendanceChanged?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Failed to clear student.");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const handleRevokeClearance = async () => {
+    setClearing(true);
+    try {
+      await API.post("/attendance/clearance/revoke/", {
+        course_id: courseId,
+        student_id: studentId,
+      });
+      setRevokeConfirmOpen(false);
+      toast.success("Attendance clearance revoked.");
+      await fetchProfile({ silent: true });
+      onAttendanceChanged?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Failed to revoke clearance.");
+    } finally {
+      setClearing(false);
+    }
+  };
+
   const pct = profile?.attendance_percentage ?? 0;
-  const ringColor = pct < 75 ? "var(--danger)" : "var(--emerald)";
+  const rawPct =
+    typeof profile?.raw_attendance_percentage === "number"
+      ? profile.raw_attendance_percentage
+      : pct;
+  const isCleared = Boolean(profile?.is_cleared);
+  const ringColor = isCleared || pct >= 75 ? "var(--emerald)" : "var(--danger)";
 
   return createPortal(
     <AnimatedPresence
@@ -211,7 +257,7 @@ export default function StudentDrawer({
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
-                    <TierBadge percentage={pct} compact />
+                    <TierBadge percentage={pct} isCleared={isCleared} compact />
                     <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
                       {profile.attended_count} / {profile.total_sessions} sessions
                     </span>
@@ -222,8 +268,83 @@ export default function StudentDrawer({
                 </div>
               </div>
 
-              {/* Send Direct Notice (when below 75%) */}
-              {pct < 75 && profile.total_sessions > 0 && (
+              {/* Active Grace Clearance Card */}
+              {isCleared && (
+                <div
+                  style={{
+                    background: "var(--tier-safe-bg)",
+                    border: "1px solid var(--tier-safe-border)",
+                    borderRadius: 14,
+                    padding: 14,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700, color: "var(--tier-safe)" }}>
+                      <ShieldCheck size={15} /> Cleared to 75% (Grace)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRevokeConfirmOpen(true)}
+                      disabled={clearing}
+                      className="btn-secondary"
+                      style={{ padding: "5px 10px", fontSize: 11.5 }}
+                    >
+                      <RotateCcw size={12} /> Revoke
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                    Actual attendance: <strong>{rawPct.toFixed(1)}%</strong> ({profile.attended_count} / {profile.total_sessions} classes).
+                    {profile.clearance?.cleared_by && ` Cleared by ${profile.clearance.cleared_by}`}
+                    {profile.clearance?.cleared_at && ` on ${formatLocalDate(profile.clearance.cleared_at, false)}`}.
+                    {profile.clearance?.reason && (
+                      <div style={{ marginTop: 4, fontStyle: "italic" }}>Reason: {profile.clearance.reason}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Borderline Clearance Grant Card */}
+              {!isCleared && profile.is_borderline && (
+                <div
+                  style={{
+                    background: "var(--glass-b)",
+                    border: "1px solid var(--tier-safe-border)",
+                    borderRadius: 14,
+                    padding: 14,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, color: "var(--tier-safe)" }}>
+                    <ShieldCheck size={15} /> Eligible for Borderline Clearance ({rawPct.toFixed(1)}% → 75%)
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={255}
+                    className="form-input"
+                    value={clearanceReason}
+                    onChange={(e) => setClearanceReason(e.target.value)}
+                    placeholder="Optional reason (e.g. Borderline grace, medical note)…"
+                    style={{ fontSize: 12.5 }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGrantClearance}
+                    disabled={clearing}
+                    className="btn-primary teacher-touch-btn"
+                    style={{ width: "100%", justifyContent: "center", fontSize: 13 }}
+                  >
+                    <ShieldCheck size={14} /> {clearing ? "Clearing…" : "Clear Student to 75%"}
+                  </button>
+                </div>
+              )}
+
+              {/* Send Direct Notice (when below 75% and not cleared) */}
+              {!isCleared && pct < 75 && profile.total_sessions > 0 && (
                 <div
                   style={{
                     background: "var(--glass-b)",
@@ -381,6 +502,16 @@ export default function StudentDrawer({
             </>
           ) : null}
         </aside>
+        <ConfirmModal
+          open={revokeConfirmOpen}
+          title="Revoke Attendance Clearance?"
+          description={`This restores ${profile?.student?.full_name || "this student"}'s actual attendance percentage (${rawPct.toFixed(1)}%).`}
+          confirmLabel="Revoke Clearance"
+          variant="danger"
+          loading={clearing}
+          onConfirm={handleRevokeClearance}
+          onCancel={() => !clearing && setRevokeConfirmOpen(false)}
+        />
       </div>
     </AnimatedPresence>,
     document.body

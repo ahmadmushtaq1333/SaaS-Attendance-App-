@@ -13,7 +13,10 @@ from apps.reports.email_templates import (
     get_tier_for_percentage,
 )
 from apps.reports.models import NotificationLog
-from shared.attendance_utils import calculate_attendance_percentage, calculate_attendance_safety
+from shared.attendance_utils import (
+    calculate_attendance_percentage,
+    resolve_effective_attendance,
+)
 
 COOLDOWN_HOURS = 24
 
@@ -34,7 +37,7 @@ def compute_course_student_metrics(course, date_from=None, date_to=None):
 
     enrollments = list(
         Enrollment.objects.filter(course=course)
-        .select_related("student")
+        .select_related("student", "attendance_clearance", "attendance_clearance__cleared_by")
         .order_by("student__email")
     )
     session_ids = [s.id for s in sessions]
@@ -73,7 +76,7 @@ def compute_multi_course_metrics(course_ids):
     enrollments_by_course = {cid: [] for cid in course_ids}
     for enr in (
         Enrollment.objects.filter(course_id__in=course_ids)
-        .select_related("student")
+        .select_related("student", "attendance_clearance", "attendance_clearance__cleared_by")
         .order_by("course_id", "student__email")
     ):
         enrollments_by_course.setdefault(enr.course_id, []).append(enr)
@@ -108,7 +111,7 @@ def compute_multi_course_metrics(course_ids):
 
 
 def get_students_in_tier(course, tier):
-    """Returns a list of emails of students in the specified attendance tier."""
+    """Returns a list of emails of students in the specified attendance tier (excluding cleared students)."""
     sessions, enrollments, attendance_set, _, total_sessions = compute_course_student_metrics(course)
     if total_sessions == 0:
         return []
@@ -116,8 +119,11 @@ def get_students_in_tier(course, tier):
     target_student_emails = []
     for enrollment in enrollments:
         attended_count = sum(1 for session in sessions if (enrollment.id, session.id) in attendance_set)
-        pct = calculate_attendance_percentage(attended_count, total_sessions)
-        if get_tier_for_percentage(pct) == tier:
+        clearance = getattr(enrollment, "attendance_clearance", None)
+        eff = resolve_effective_attendance(
+            attended_count, total_sessions, clearance=clearance, target_pct=ATTENDANCE_THRESHOLD
+        )
+        if not eff["is_cleared"] and get_tier_for_percentage(eff["attendance_percentage"]) == tier:
             target_student_emails.append(enrollment.student.email)
     return target_student_emails
 
@@ -131,12 +137,17 @@ def get_student_stats_map(course, emails):
         if enr.student.email not in email_set:
             continue
         attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
-        safety = calculate_attendance_safety(attended, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
+        clearance = getattr(enr, "attendance_clearance", None)
+        eff = resolve_effective_attendance(
+            attended, total_sessions, clearance=clearance, target_pct=ATTENDANCE_THRESHOLD
+        )
         result[enr.student.email] = {
-            "attendance_percentage": safety["attendance_percentage"],
+            "attendance_percentage": eff["attendance_percentage"],
+            "raw_attendance_percentage": eff["raw_attendance_percentage"],
+            "is_cleared": eff["is_cleared"],
             "attended_count": attended,
             "total_sessions": total_sessions,
-            "needed_to_recover": safety["needed_to_recover"],
+            "needed_to_recover": eff["needed_to_recover"],
         }
     return result
 
@@ -227,13 +238,21 @@ def notify_student_attendance(course, student, custom_note="", instructor_name=N
         return None
 
     try:
-        enrollment = Enrollment.objects.get(student=student, course=course)
+        enrollment = Enrollment.objects.select_related("attendance_clearance").get(student=student, course=course)
     except Enrollment.DoesNotExist:
         return None
 
     attended = AttendanceRecord.objects.filter(enrollment=enrollment, session__deleted_at__isnull=True).count()
-    safety = calculate_attendance_safety(attended, total_sessions, target_pct=ATTENDANCE_THRESHOLD)
-    attendance_pct = safety["attendance_percentage"]
+    eff = resolve_effective_attendance(
+        attended,
+        total_sessions,
+        clearance=getattr(enrollment, "attendance_clearance", None),
+        target_pct=ATTENDANCE_THRESHOLD,
+    )
+    if eff["is_cleared"]:
+        return None
+
+    attendance_pct = eff["attendance_percentage"]
     tier = get_tier_for_percentage(attendance_pct)
 
     if tier:
@@ -248,7 +267,7 @@ def notify_student_attendance(course, student, custom_note="", instructor_name=N
                 "attendance_percentage": attendance_pct,
                 "attended_count": attended,
                 "total_sessions": total_sessions,
-                "needed_to_recover": safety["needed_to_recover"],
+                "needed_to_recover": eff["needed_to_recover"],
             },
         )
         msg = EmailMultiAlternatives(
@@ -291,9 +310,15 @@ def send_teacher_digest_email(teacher):
         critical = 0
         for enr in enrollments:
             attended = sum(1 for s in sessions if (enr.id, s.id) in attendance_set)
-            pct = calculate_attendance_percentage(attended, total_sessions)
+            eff = resolve_effective_attendance(
+                attended,
+                total_sessions,
+                clearance=getattr(enr, "attendance_clearance", None),
+                target_pct=ATTENDANCE_THRESHOLD,
+            )
+            pct = eff["attendance_percentage"]
             pct_sum += pct
-            tier = get_tier_for_percentage(pct)
+            tier = None if eff["is_cleared"] else get_tier_for_percentage(pct)
             if tier:
                 at_risk += 1
             if tier == "CRITICAL":

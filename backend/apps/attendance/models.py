@@ -83,3 +83,38 @@ class AttendanceRecord(models.Model):
     def __str__(self):
         return f"{self.enrollment.student.email} - Session {self.session.id} ({self.sync_status})"
 
+
+class AttendanceClearance(models.Model):
+    """
+    Grace clearance override for a borderline student enrollment.
+    Preserves raw AttendanceRecord logs while treating the student as Cleared (75%)
+    across reports, alerts, student portal, admin metrics, and exports.
+    """
+
+    enrollment = models.OneToOneField(
+        Enrollment,
+        on_delete=models.CASCADE,
+        related_name="attendance_clearance",
+    )
+    cleared_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="attendance_clearances_granted",
+    )
+    cleared_at = models.DateTimeField(auto_now_add=True)
+    original_percentage = models.FloatField()
+    target_percentage = models.FloatField(default=75.0)
+    margin_applied = models.FloatField(default=5.0)
+    reason = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        ordering = ["-cleared_at", "-id"]
+
+    def __str__(self):
+        return (
+            f"Clearance({self.enrollment.student.email} · {self.enrollment.course.name} "
+            f"{self.original_percentage:.1f}% -> {self.target_percentage:.1f}%)"
+        )
+

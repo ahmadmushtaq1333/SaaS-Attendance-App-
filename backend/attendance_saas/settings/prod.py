@@ -3,6 +3,9 @@ from decouple import config
 import sentry_sdk
 from sentry_sdk.integrations.django import DjangoIntegration
 DEBUG = False
+ENABLE_API_DOCS = config("ENABLE_API_DOCS", default=False, cast=bool)
+ENABLE_DJANGO_ADMIN = config("ENABLE_DJANGO_ADMIN", default=False, cast=bool)
+DJANGO_ADMIN_URL = config("DJANGO_ADMIN_URL", default="admin/").strip("/") + "/"
 
 # ── HTTPS / Proxy hardening ───────────────────────────────────────────────────
 # Railway terminates TLS at its proxy; this tells Django the request is HTTPS.

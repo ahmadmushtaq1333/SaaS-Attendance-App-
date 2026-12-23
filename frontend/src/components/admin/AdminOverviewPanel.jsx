@@ -533,7 +533,7 @@ export default function AdminOverviewPanel({ stats, loading, onRefresh, onNaviga
                       {s.course_name}
                     </div>
                     <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                      {s.present_count} / {s.enrolled_count} scans
+                      <span style={{ fontFamily: "monospace" }}>#{s.id}</span> · {s.present_count} / {s.enrolled_count} scans
                     </div>
                   </div>
                   <span className="badge badge-good">Live</span>

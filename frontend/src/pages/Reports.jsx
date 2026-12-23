@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import API from "../services/api";
 import {
   ArrowLeft, AlertTriangle, FileSpreadsheet, Sliders, Users, TrendingUp,
-  Search, ArrowUpDown, ChevronRight, RefreshCw, BookOpen
+  Search, ArrowUpDown, ChevronRight, RefreshCw, BookOpen, ShieldCheck, RotateCcw
 } from "lucide-react";
 import SessionOverridePanel from "../components/SessionOverridePanel";
 import ConfirmModal from "../components/ui/ConfirmModal";
@@ -10,11 +10,18 @@ import { SkeletonPage } from "../components/ui/Skeleton";
 import { FadeSwitch } from "../components/ui/AnimatedPresence";
 import { useToast } from "../components/ui/ToastProvider";
 import TierBadge from "../components/teacher/TierBadge";
+import BorderlineClearanceModal from "../components/teacher/BorderlineClearanceModal";
 import AttendanceTrendsPanel from "../components/teacher/AttendanceTrendsPanel";
 import ExportModal from "../components/teacher/ExportModal";
 import StudentDrawer from "../components/teacher/StudentDrawer";
 import { compareStudentsByRegNo, getStudentDisplayName, getStudentRegNo } from "../utils/studentSort";
-import { getTierForPercentage, RISK_TIERS } from "../constants/riskTiers";
+import {
+  getTierForPercentage,
+  RISK_TIERS,
+  CLEARANCE_MARGIN_OPTIONS,
+  DEFAULT_CLEARANCE_MARGIN,
+  isBorderlineWithinMargin,
+} from "../constants/riskTiers";
 import { formatLocalDate } from "../utils/date";
 import { teacherCache } from "../utils/teacherCache";
 import { reconcileSelectedCourseId } from "../utils/teacherRouteUtils";
@@ -78,6 +85,13 @@ export default function Reports({
   const [studentSearch, setStudentSearch] = useState("");
   const [tierFilter, setTierFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState("reg"); // "reg" | "pct_asc" | "pct_desc" | "name"
+
+  // Borderline grace clearance state
+  const [clearanceMargin, setClearanceMargin] = useState(DEFAULT_CLEARANCE_MARGIN);
+  const [clearanceModalStudents, setClearanceModalStudents] = useState([]);
+  const [clearanceModalOpen, setClearanceModalOpen] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState(null);
+  const [revoking, setRevoking] = useState(false);
 
   // Standalone StudentDrawer fallback if Reports is rendered without TeacherConsole's drawer handler
   const [localDrawer, setLocalDrawer] = useState({ open: false, studentId: null });
@@ -344,11 +358,45 @@ export default function Reports({
     }
   };
 
+  const eligibleBorderlineStudents = useMemo(
+    () =>
+      (report?.students || []).filter((st) =>
+        isBorderlineWithinMargin(st, clearanceMargin, report?.total_sessions || 0)
+      ),
+    [report?.students, report?.total_sessions, clearanceMargin]
+  );
+
+  const anyBorderlineOrCleared =
+    (report?.borderline_count || 0) > 0 || (report?.cleared_count || 0) > 0;
+
+  const confirmRevokeClearance = async () => {
+    if (!revokeTarget || !activeCourseId) return;
+    setRevoking(true);
+    try {
+      await API.post("/attendance/clearance/revoke/", {
+        course_id: Number(activeCourseId),
+        student_id: revokeTarget.id,
+      });
+      teacherCache.reports.clear();
+      toast.success(`Clearance revoked for ${getStudentDisplayName(revokeTarget)}.`);
+      setRevokeTarget(null);
+      await fetchReports({ silent: true });
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Failed to revoke clearance.");
+    } finally {
+      setRevoking(false);
+    }
+  };
+
   const filteredSummaryStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     const list = (report?.students || []).filter((st) => {
-      if (tierFilter !== "ALL") {
-        const tierKey = getTierForPercentage(st.attendance_percentage).key;
+      if (tierFilter === "BORDERLINE") {
+        if (!isBorderlineWithinMargin(st, clearanceMargin, report?.total_sessions || 0)) return false;
+      } else if (tierFilter === "CLEARED") {
+        if (!st.is_cleared) return false;
+      } else if (tierFilter !== "ALL") {
+        const tierKey = getTierForPercentage(st.attendance_percentage, st.is_cleared).key;
         if (tierKey !== tierFilter) return false;
       }
       if (!q) return true;
@@ -369,7 +417,7 @@ export default function Reports({
       return [...list].sort((a, b) => getStudentDisplayName(a).localeCompare(getStudentDisplayName(b)));
     }
     return [...list].sort(compareStudentsByRegNo);
-  }, [report?.students, studentSearch, tierFilter, sortBy]);
+  }, [report?.students, report?.total_sessions, studentSearch, tierFilter, sortBy, clearanceMargin]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -382,6 +430,31 @@ export default function Reports({
         loading={deletingSession}
         onConfirm={confirmDeleteSession}
         onCancel={() => !deletingSession && setConfirmDeleteOpen(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(revokeTarget)}
+        title="Revoke Attendance Clearance?"
+        description={`This restores ${revokeTarget ? getStudentDisplayName(revokeTarget) : "this student"}'s actual attendance percentage (${revokeTarget?.raw_attendance_percentage ?? revokeTarget?.attendance_percentage}%).`}
+        confirmLabel="Revoke Clearance"
+        variant="danger"
+        loading={revoking}
+        onConfirm={confirmRevokeClearance}
+        onCancel={() => !revoking && setRevokeTarget(null)}
+      />
+
+      <BorderlineClearanceModal
+        open={clearanceModalOpen}
+        courseId={activeCourseId}
+        courseName={report?.course_name || ""}
+        students={clearanceModalStudents}
+        totalSessions={report?.total_sessions || 0}
+        margin={clearanceMargin}
+        onClose={() => setClearanceModalOpen(false)}
+        onCleared={() => {
+          teacherCache.reports.clear();
+          fetchReports({ silent: true });
+        }}
       />
 
       <ExportModal
@@ -591,6 +664,62 @@ export default function Reports({
                     </button>
                   </div>
 
+                  {/* Borderline Grace Clearance Bar */}
+                  {anyBorderlineOrCleared && (
+                    <div
+                      className="glass-c"
+                      style={{
+                        padding: "12px 14px",
+                        borderRadius: 12,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 12,
+                        border: "1px solid var(--tier-safe-border)",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700, color: "var(--tier-safe)" }}>
+                          <ShieldCheck size={16} /> Borderline Clearance (to 75%)
+                        </span>
+                        <div style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }} role="group" aria-label="Borderline clearance margin">
+                          {CLEARANCE_MARGIN_OPTIONS.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setClearanceMargin(m)}
+                              aria-pressed={clearanceMargin === m}
+                              className={clearanceMargin === m ? "btn-primary" : "btn-secondary"}
+                              style={{ padding: "4px 9px", fontSize: 11.5, borderRadius: 7, minHeight: 30 }}
+                            >
+                              Within {m}% ({75 - m}%+)
+                            </button>
+                          ))}
+                        </div>
+                        {(report?.cleared_count || 0) > 0 && (
+                          <span className="text-meta" style={{ fontSize: 12 }}>
+                            · {report.cleared_count} cleared
+                          </span>
+                        )}
+                      </div>
+
+                      {eligibleBorderlineStudents.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClearanceModalStudents(eligibleBorderlineStudents);
+                            setClearanceModalOpen(true);
+                          }}
+                          className="btn-primary teacher-touch-btn"
+                          style={{ padding: "7px 14px", fontSize: 12.5 }}
+                        >
+                          <ShieldCheck size={14} /> Clear {eligibleBorderlineStudents.length} Student{eligibleBorderlineStudents.length === 1 ? "" : "s"} to 75%
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {/* Search + Tier Filter */}
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
                     <div style={{ position: "relative", flex: "1 1 200px" }}>
@@ -608,6 +737,8 @@ export default function Reports({
                       {[
                         { id: "ALL", label: "All" },
                         { id: "SAFE", label: "Good", tier: RISK_TIERS.SAFE },
+                        { id: "CLEARED", label: `Cleared (${report?.cleared_count || 0})`, tier: RISK_TIERS.CLEARED },
+                        { id: "BORDERLINE", label: `Borderline (${eligibleBorderlineStudents.length})`, tier: RISK_TIERS.WARNING },
                         { id: "WARNING", label: "Watch", tier: RISK_TIERS.WARNING },
                         { id: "SEVERE", label: "Severe", tier: RISK_TIERS.SEVERE },
                         { id: "CRITICAL", label: "Critical", tier: RISK_TIERS.CRITICAL },
@@ -666,7 +797,16 @@ export default function Reports({
                       <tbody>
                         {filteredSummaryStudents.map((student) => {
                           const regNo = getStudentRegNo(student);
-                          const tier = getTierForPercentage(student.attendance_percentage);
+                          const tier = getTierForPercentage(student.attendance_percentage, student.is_cleared);
+                          const isEligible = isBorderlineWithinMargin(
+                            student,
+                            clearanceMargin,
+                            report?.total_sessions || 0
+                          );
+                          const rawPct =
+                            typeof student.raw_attendance_percentage === "number"
+                              ? student.raw_attendance_percentage
+                              : Number(student.attendance_percentage) || 0;
                           return (
                             <tr
                               key={student.id}
@@ -687,10 +827,17 @@ export default function Reports({
                                 {student.attended_count} / {report.total_sessions}
                               </td>
                               <td>
-                                <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 110 }}>
-                                  <span style={{ fontWeight: 700, fontSize: 14, color: student.attendance_percentage < 75 ? "var(--danger)" : "var(--emerald)" }}>
-                                    {Number(student.attendance_percentage).toFixed(1)}%
-                                  </span>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 120 }}>
+                                  <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+                                    <span style={{ fontWeight: 700, fontSize: 14, color: student.attendance_percentage < 75 ? "var(--danger)" : "var(--emerald)", fontVariantNumeric: "tabular-nums" }}>
+                                      {Number(student.attendance_percentage).toFixed(1)}%
+                                    </span>
+                                    {student.is_cleared && (
+                                      <span style={{ fontSize: 11, color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                                        (Actual: {rawPct.toFixed(1)}%)
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="progress-bar">
                                     <div
                                       className={`progress-fill ${tier.barClass}`}
@@ -700,7 +847,44 @@ export default function Reports({
                                 </div>
                               </td>
                               <td>
-                                <TierBadge tierKey={tier.key} compact />
+                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                  <TierBadge tierKey={tier.key} isCleared={student.is_cleared} compact />
+                                  {student.is_cleared && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setRevokeTarget(student);
+                                      }}
+                                      className="btn-secondary"
+                                      style={{ padding: "3px 8px", fontSize: 11, minHeight: 26 }}
+                                      title="Revoke grace clearance"
+                                    >
+                                      <RotateCcw size={11} /> Revoke
+                                    </button>
+                                  )}
+                                  {isEligible && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setClearanceModalStudents([student]);
+                                        setClearanceModalOpen(true);
+                                      }}
+                                      className="btn-secondary"
+                                      style={{
+                                        padding: "3px 8px",
+                                        fontSize: 11,
+                                        minHeight: 26,
+                                        color: "var(--tier-safe)",
+                                        borderColor: "var(--tier-safe-border)",
+                                      }}
+                                      title="Clear borderline student to 75%"
+                                    >
+                                      <ShieldCheck size={11} /> Clear to 75%
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -792,8 +976,11 @@ export default function Reports({
                   <td>{getStudentRegNo(st)}</td>
                   <td>{getStudentDisplayName(st)}</td>
                   <td>{st.attended_count} / {report.total_sessions}</td>
-                  <td>{Number(st.attendance_percentage).toFixed(1)}%</td>
-                  <td>{st.attendance_percentage >= 75 ? "Clear" : "Short (<75%)"}</td>
+                  <td>
+                    {Number(st.attendance_percentage).toFixed(1)}%
+                    {st.is_cleared ? ` (Actual: ${Number(st.raw_attendance_percentage ?? st.attendance_percentage).toFixed(1)}%)` : ""}
+                  </td>
+                  <td>{st.is_cleared ? "Cleared (Grace)" : st.attendance_percentage >= 75 ? "Clear" : "Short (<75%)"}</td>
                 </tr>
               ))}
             </tbody>

@@ -2,6 +2,8 @@ from .base import *
 from decouple import config
 
 DEBUG = True
+ENABLE_API_DOCS = True
+ENABLE_DJANGO_ADMIN = True
 
 ALLOWED_HOSTS = ["*"]
 CORS_ALLOW_ALL_ORIGINS = True

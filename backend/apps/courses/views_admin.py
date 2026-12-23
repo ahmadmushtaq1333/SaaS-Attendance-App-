@@ -12,7 +12,7 @@ from .serializers_admin import (
     CourseAdminWriteSerializer,
     EnrollmentAdminSerializer,
 )
-from shared.admin_scoping import scope_for_admin
+from shared.admin_scoping import assert_same_admin_scope, build_user_institution_q, scope_for_admin
 
 User = get_user_model()
 
@@ -126,15 +126,19 @@ class AdminEnrollmentViewSet(viewsets.ModelViewSet):
         except Course.DoesNotExist:
             return Response({"error": "Course not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if not request.user.is_superuser:
-            if request.user.institution and course.institution != request.user.institution:
-                return Response({"error": "Permission denied: Course belongs to another institution."}, status=status.HTTP_403_FORBIDDEN)
-            if request.user.department and course.department != request.user.department:
-                return Response({"error": "Permission denied: Course belongs to another department."}, status=status.HTTP_403_FORBIDDEN)
+        assert_same_admin_scope(
+            request.user,
+            institution_id=course.institution_id,
+            department_id=course.department_id,
+            detail="Permission denied: Course belongs to another institution or department.",
+        )
 
-        students_qs = User.objects.filter(id__in=student_ids, role="student")
-        if not request.user.is_superuser and request.user.institution:
-            students_qs = students_qs.filter(institution=request.user.institution)
+        # Match students attached directly OR via department OR via section -> semester -> department
+        students_qs = User.objects.filter(
+            build_user_institution_q(course.institution_id),
+            id__in=student_ids,
+            role="student",
+        )
 
         valid_students = list(students_qs)
         if not valid_students:

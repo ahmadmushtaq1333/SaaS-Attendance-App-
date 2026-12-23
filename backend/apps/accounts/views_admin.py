@@ -12,8 +12,13 @@ from apps.accounts.permissions import IsAdminUser
 from apps.institutions.models import Institution, Department, Semester, Section
 from apps.courses.services import enroll_student_in_course
 from apps.courses.models import Course
+from shared.admin_scoping import assert_same_admin_scope, build_user_department_q, build_user_institution_q
 from .serializers_admin import UserAdminSerializer
 from .registration_number import derive_registration_number
+
+MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_IMPORT_ROWS = 5000
+XLSX_MAGIC_BYTES = b"PK\x03\x04"
 
 User = get_user_model()
 
@@ -38,17 +43,10 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             "enrollments",
         ).all()
         if not self.request.user.is_superuser:
-            if self.request.user.institution:
-                queryset = queryset.filter(
-                    Q(institution=self.request.user.institution) | 
-                    Q(section__semester__department__institution=self.request.user.institution) |
-                    Q(department__institution=self.request.user.institution)
-                )
-            if self.request.user.department:
-                queryset = queryset.filter(
-                    Q(department=self.request.user.department) |
-                    Q(section__semester__department=self.request.user.department)
-                )
+            if self.request.user.institution_id:
+                queryset = queryset.filter(build_user_institution_q(self.request.user.institution_id))
+            if self.request.user.department_id:
+                queryset = queryset.filter(build_user_department_q(self.request.user.department_id))
         
         inst_id = self.request.query_params.get("institution")
         if inst_id:
@@ -274,12 +272,27 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             except Course.DoesNotExist:
                 return Response({"error": "Course not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Check permissions for scoped admin
-        if not request.user.is_superuser:
-            if request.user.institution and section.get_institution() != request.user.institution:
-                return Response({"error": "Permission denied for this institution"}, status=status.HTTP_403_FORBIDDEN)
-            if request.user.department and section.get_department() != request.user.department:
-                return Response({"error": "Permission denied for this department"}, status=status.HTTP_403_FORBIDDEN)
+        # Check permissions for scoped admin and cross-institution consistency
+        section_inst = section.get_institution()
+        section_dept = section.get_department()
+        assert_same_admin_scope(
+            request.user,
+            institution_id=section_inst.id if section_inst else None,
+            department_id=section_dept.id if section_dept else None,
+            detail="Permission denied for this institution or department.",
+        )
+        if course is not None:
+            if course.institution_id != section_inst.id:
+                return Response(
+                    {"error": "Selected course must belong to the same institution as the section."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            assert_same_admin_scope(
+                request.user,
+                institution_id=course.institution_id,
+                department_id=course.department_id,
+                detail="Permission denied for this course.",
+            )
 
         institution = section.get_institution()
         domain = institution.slug or "uni"
@@ -360,30 +373,73 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if not file_obj:
             return Response({"error": "No file uploaded"}, status=status.HTTP_400_BAD_REQUEST)
 
-        filename = file_obj.name.lower()
+        # Enforce strict file size limit to prevent memory exhaustion / DoS
+        if getattr(file_obj, "size", 0) > MAX_IMPORT_FILE_BYTES:
+            return Response(
+                {"error": "File is too large. Maximum allowed upload size is 5 MB."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        filename = (file_obj.name or "").lower()
         rows = []
         headers = []
 
         try:
             if filename.endswith(".csv"):
-                decoded_file = file_obj.read().decode("utf-8").splitlines()
+                raw_bytes = file_obj.read(MAX_IMPORT_FILE_BYTES + 1)
+                if len(raw_bytes) > MAX_IMPORT_FILE_BYTES:
+                    return Response(
+                        {"error": "File is too large. Maximum allowed upload size is 5 MB."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if b"\x00" in raw_bytes:
+                    return Response(
+                        {"error": "Invalid CSV file: binary content detected."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                decoded_file = raw_bytes.decode("utf-8-sig").splitlines()
                 reader = csv.reader(decoded_file)
                 headers = [h.strip() for h in next(reader, [])]
                 for r in reader:
                     if any(r):
                         rows.append([cell.strip() for cell in r])
-            elif filename.endswith((".xlsx", ".xls")):
-                wb = openpyxl.load_workbook(file_obj, read_only=True)
-                ws = wb.active
-                iter_rows = ws.iter_rows(values_only=True)
-                headers = [str(h).strip() if h is not None else "" for h in next(iter_rows, [])]
-                for r in iter_rows:
-                    if any(r):
-                        rows.append([str(cell).strip() if cell is not None else "" for cell in r])
+                        if len(rows) > MAX_IMPORT_ROWS:
+                            return Response(
+                                {"error": f"Too many rows. Maximum allowed per import is {MAX_IMPORT_ROWS:,}."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+            elif filename.endswith(".xlsx"):
+                header_bytes = file_obj.read(4)
+                file_obj.seek(0)
+                if header_bytes != XLSX_MAGIC_BYTES:
+                    return Response(
+                        {"error": "Invalid .xlsx file signature. Please upload a valid Excel (.xlsx) workbook."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                wb = openpyxl.load_workbook(file_obj, read_only=True, data_only=True)
+                try:
+                    ws = wb.active
+                    iter_rows = ws.iter_rows(values_only=True)
+                    headers = [str(h).strip() if h is not None else "" for h in next(iter_rows, [])]
+                    for r in iter_rows:
+                        if any(r):
+                            rows.append([str(cell).strip() if cell is not None else "" for cell in r])
+                            if len(rows) > MAX_IMPORT_ROWS:
+                                return Response(
+                                    {"error": f"Too many rows. Maximum allowed per import is {MAX_IMPORT_ROWS:,}."},
+                                    status=status.HTTP_400_BAD_REQUEST,
+                                )
+                finally:
+                    wb.close()
             else:
-                return Response({"error": "Unsupported file format. Please upload a CSV or Excel file."}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({"error": f"Failed to parse file: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(
+                    {"error": "Unsupported file format. Please upload a .csv or .xlsx Excel file."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        except UnicodeDecodeError:
+            return Response({"error": "CSV file must be valid UTF-8 encoded text."}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            return Response({"error": "Failed to parse uploaded file. Verify the file format and try again."}, status=status.HTTP_400_BAD_REQUEST)
 
         if not headers:
             return Response({"error": "File is empty or contains no headers"}, status=status.HTTP_400_BAD_REQUEST)
@@ -403,7 +459,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if idx_email == -1:
             return Response({"error": "Email column mapping is required and must match a header in the file."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Resolve global structure from IDs upfront (fast path)
+        # Resolve global structure from IDs upfront (fast path) and enforce tenant scoping
         global_inst_obj = None
         global_dept_obj = None
         global_sec_obj = None
@@ -412,22 +468,42 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                 global_inst_obj = Institution.objects.get(id=int(global_institution_id))
             except (Institution.DoesNotExist, ValueError):
                 return Response({"error": "Selected institution not found."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_same_admin_scope(request.user, institution_id=global_inst_obj.id)
         if global_department_id:
             try:
-                global_dept_obj = Department.objects.get(id=int(global_department_id))
+                global_dept_obj = Department.objects.select_related("institution").get(id=int(global_department_id))
             except (Department.DoesNotExist, ValueError):
                 return Response({"error": "Selected department not found."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_same_admin_scope(
+                request.user,
+                institution_id=global_dept_obj.institution_id,
+                department_id=global_dept_obj.id,
+            )
         if global_section_id:
             try:
-                global_sec_obj = Section.objects.get(id=int(global_section_id))
+                global_sec_obj = Section.objects.select_related(
+                    "semester", "semester__department", "semester__department__institution"
+                ).get(id=int(global_section_id))
             except (Section.DoesNotExist, ValueError):
                 return Response({"error": "Selected section not found."}, status=status.HTTP_400_BAD_REQUEST)
+            sec_inst = global_sec_obj.get_institution()
+            sec_dept = global_sec_obj.get_department()
+            assert_same_admin_scope(
+                request.user,
+                institution_id=sec_inst.id if sec_inst else None,
+                department_id=sec_dept.id if sec_dept else None,
+            )
         elif global_semester_id:
-            # semester chosen but no section — students will be assigned to dept/sem only
+            # semester chosen but no section — validate existence and tenant scope
             try:
-                Semester.objects.get(id=int(global_semester_id))
+                sem_obj = Semester.objects.select_related("department").get(id=int(global_semester_id))
             except (Semester.DoesNotExist, ValueError):
                 return Response({"error": "Selected semester not found."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_same_admin_scope(
+                request.user,
+                institution_id=sem_obj.department.institution_id if sem_obj.department else None,
+                department_id=sem_obj.department_id,
+            )
 
         admin_institution = None if request.user.is_superuser else request.user.institution
 
@@ -438,8 +514,12 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if course_id:
             try:
                 target_course = Course.objects.get(id=course_id)
-                if not request.user.is_superuser and target_course.institution != admin_institution:
-                    return Response({"error": "Access denied for target enrollment course."}, status=status.HTTP_403_FORBIDDEN)
+                assert_same_admin_scope(
+                    request.user,
+                    institution_id=target_course.institution_id,
+                    department_id=target_course.department_id,
+                    detail="Access denied for target enrollment course.",
+                )
             except Course.DoesNotExist:
                 return Response({"error": "Selected enrollment course not found."}, status=status.HTTP_404_NOT_FOUND)
 

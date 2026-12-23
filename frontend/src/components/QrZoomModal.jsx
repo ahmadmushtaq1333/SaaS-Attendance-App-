@@ -18,6 +18,7 @@ export default function QrZoomModal({
   rotationInterval = 10,
   loading,
   courseName = "",
+  sessionNumber = null,
   topic = "",
   presentCount = 0,
   totalEnrolled = 0,
@@ -106,7 +107,10 @@ export default function QrZoomModal({
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, width: "100%", marginBottom: 14, flexWrap: "wrap" }}>
               <div style={{ minWidth: 0, textAlign: "left" }}>
                 {courseName && (
-                  <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)" }}>{courseName}</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)" }}>
+                    {courseName}
+                    {sessionNumber ? ` · Session ${sessionNumber}` : ""}
+                  </div>
                 )}
                 {topic && (
                   <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 2 }}>{topic}</div>

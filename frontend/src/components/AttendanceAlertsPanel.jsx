@@ -1,11 +1,17 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlertTriangle, Send, RefreshCw, CheckCircle2, Mail, Clock, X, AlertCircle, ChevronRight
+  AlertTriangle, Send, RefreshCw, CheckCircle2, Mail, Clock, X, AlertCircle, ChevronRight, ShieldCheck
 } from "lucide-react";
 import API from "../services/api";
-import { RISK_TIERS } from "../constants/riskTiers";
+import {
+  RISK_TIERS,
+  CLEARANCE_MARGIN_OPTIONS,
+  DEFAULT_CLEARANCE_MARGIN,
+  isBorderlineWithinMargin,
+} from "../constants/riskTiers";
 import TierBadge from "./teacher/TierBadge";
+import BorderlineClearanceModal from "./teacher/BorderlineClearanceModal";
 import { SkeletonTable } from "./ui/Skeleton";
 import AnimatedPresence from "./ui/AnimatedPresence";
 import { useToast } from "./ui/ToastProvider";
@@ -34,10 +40,14 @@ export default function AttendanceAlertsPanel({
   error = "",
   onRetry,
   onOpenStudent,
+  onAttendanceChanged,
 }) {
   const toast = useToast();
   const [tierFilter, setTierFilter] = useState("ALL");
   const [notifiedTimestamps, setNotifiedTimestamps] = useState({});
+  const [clearanceMargin, setClearanceMargin] = useState(DEFAULT_CLEARANCE_MARGIN);
+  const [clearanceModalStudents, setClearanceModalStudents] = useState([]);
+  const [clearanceModalOpen, setClearanceModalOpen] = useState(false);
 
   // Preview Modal state (supports both bulk tier & single student)
   const [previewTarget, setPreviewTarget] = useState(null); // { mode: "tier" | "student", tier, students, student }
@@ -85,6 +95,15 @@ export default function AttendanceAlertsPanel({
   const sortedDefaulters = useMemo(
     () => sortStudentsByRegNo(courseDefaulters || []),
     [courseDefaulters]
+  );
+
+  const borderlineStudents = useMemo(
+    () => sortedDefaulters.filter((st) => isBorderlineWithinMargin(st, clearanceMargin, 1)),
+    [sortedDefaulters, clearanceMargin]
+  );
+  const anyBorderlineInCourse = useMemo(
+    () => sortedDefaulters.some((st) => isBorderlineWithinMargin(st, 5, 1)),
+    [sortedDefaulters]
   );
 
   const tierGroups = useMemo(() => {
@@ -249,6 +268,54 @@ export default function AttendanceAlertsPanel({
         </div>
       )}
 
+      {/* Borderline Quick-Clear Banner */}
+      {!loading && !error && anyBorderlineInCourse && (
+        <div
+          className="glass-c"
+          style={{
+            padding: "12px 14px",
+            borderRadius: 12,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 10,
+            border: "1px solid var(--tier-safe-border)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: "var(--tier-safe)" }}>
+              <ShieldCheck size={15} /> Borderline Quick-Clear
+            </span>
+            {CLEARANCE_MARGIN_OPTIONS.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setClearanceMargin(m)}
+                aria-pressed={clearanceMargin === m}
+                className={clearanceMargin === m ? "btn-primary" : "btn-secondary"}
+                style={{ padding: "4px 9px", fontSize: 11.5, borderRadius: 7, minHeight: 29 }}
+              >
+                {m}% ({75 - m}%+)
+              </button>
+            ))}
+          </div>
+          {borderlineStudents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setClearanceModalStudents(borderlineStudents);
+                setClearanceModalOpen(true);
+              }}
+              className="btn-primary teacher-touch-btn"
+              style={{ padding: "6px 13px", fontSize: 12 }}
+            >
+              <ShieldCheck size={13} /> Clear {borderlineStudents.length} to 75%
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Body States */}
       {!selectedCourseId ? (
         <p className="text-meta">Please select a course to review at-risk students.</p>
@@ -378,6 +445,25 @@ export default function AttendanceAlertsPanel({
                             {Number(std.attendance_percentage).toFixed(1)}%
                           </span>
 
+                          {isBorderlineWithinMargin(std, clearanceMargin, 1) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setClearanceModalStudents([std]);
+                                setClearanceModalOpen(true);
+                              }}
+                              className="btn-secondary teacher-touch-btn"
+                              style={{
+                                padding: "6px 11px",
+                                fontSize: 12,
+                                color: "var(--tier-safe)",
+                                borderColor: "var(--tier-safe-border)",
+                              }}
+                            >
+                              <ShieldCheck size={12} /> Clear to 75%
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => openSinglePreview(std)}
@@ -396,6 +482,18 @@ export default function AttendanceAlertsPanel({
           })}
         </div>
       )}
+
+      <BorderlineClearanceModal
+        open={clearanceModalOpen}
+        courseId={selectedCourseId}
+        courseName={selectedCourse?.name || ""}
+        students={clearanceModalStudents}
+        margin={clearanceMargin}
+        onClose={() => setClearanceModalOpen(false)}
+        onCleared={() => {
+          onAttendanceChanged?.();
+        }}
+      />
 
       {/* Smart Notice Preview & Custom Note Modal */}
       {typeof document !== "undefined" &&

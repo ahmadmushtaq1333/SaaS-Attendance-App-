@@ -278,6 +278,12 @@ export default function TeacherConsole({
             error={alertsError}
             onRetry={() => fetchDefaultersForCourse(selectedAlertCourseId, { forceLoading: true })}
             onOpenStudent={openStudent}
+            onAttendanceChanged={() => {
+              defaultersCacheRef.current = {};
+              teacherCache.reports.clear();
+              fetchDefaultersForCourse(selectedAlertCourseId, { forceLoading: true });
+              fetchOverview({ silent: true });
+            }}
           />
         )}
 

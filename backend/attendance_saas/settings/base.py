@@ -141,7 +141,14 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "API schema for the Attendance application",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "SERVE_PERMISSIONS": ["apps.accounts.permissions.IsGlobalAdmin"],
 }
+
+# ── Security Surface Toggles ──────────────────────────────────────────────────
+# Disabled by default in production; enabled in dev.py.
+ENABLE_API_DOCS = config("ENABLE_API_DOCS", default=False, cast=bool)
+ENABLE_DJANGO_ADMIN = config("ENABLE_DJANGO_ADMIN", default=False, cast=bool)
+DJANGO_ADMIN_URL = config("DJANGO_ADMIN_URL", default="admin/").strip("/") + "/"
 
 # ── JWT Settings ───────────────────────────────────────────────────────────────
 SIMPLE_JWT = {

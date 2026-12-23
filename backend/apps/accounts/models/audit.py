@@ -22,6 +22,8 @@ class AdminAuditLog(models.Model):
         ("session_extended", "Session Extended"),
         ("tier_notified", "Attendance Warning Sent"),
         ("attendance_override", "Attendance Override"),
+        ("attendance_cleared", "Attendance Cleared to 75%"),
+        ("attendance_clearance_revoked", "Attendance Clearance Revoked"),
     )
 
     actor = models.ForeignKey(

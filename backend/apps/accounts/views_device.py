@@ -4,6 +4,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework import status
 from django.utils import timezone
 from .models import CustomUser, EmailVerificationCode, DeviceBinding, DailyDeviceLock
+from shared.admin_scoping import assert_same_admin_scope
 from shared.ratelimit import simple_ratelimit
 from .views_otp import generate_and_send_otp
 
@@ -18,7 +19,22 @@ class ResetDeviceBindingView(APIView):
             )
 
         try:
-            student = CustomUser.objects.get(id=user_id, role="student")
+            student = CustomUser.objects.select_related(
+                "institution",
+                "department",
+                "section",
+                "section__semester",
+                "section__semester__department",
+                "section__semester__department__institution",
+            ).get(id=user_id, role="student")
+            student_inst = student.get_institution
+            student_dept = student.get_department
+            assert_same_admin_scope(
+                request.user,
+                institution_id=student_inst.id if student_inst else None,
+                department_id=student_dept.id if student_dept else None,
+                detail="Unauthorized: Student belongs to another institution or department.",
+            )
             DeviceBinding.objects.filter(user=student).delete()
             from apps.accounts.services.audit_service import AuditLogService
             AuditLogService.log(
@@ -27,7 +43,7 @@ class ResetDeviceBindingView(APIView):
                 target_type="User",
                 target_id=student.id,
                 target_label=student.email,
-                institution=student.get_institution,
+                institution=student_inst,
             )
             return Response({"message": f"Device binding reset successfully for {student.email}."})
         except CustomUser.DoesNotExist:
@@ -45,7 +61,22 @@ class ResetDailyDeviceLockView(APIView):
             )
 
         try:
-            student = CustomUser.objects.get(id=user_id, role="student")
+            student = CustomUser.objects.select_related(
+                "institution",
+                "department",
+                "section",
+                "section__semester",
+                "section__semester__department",
+                "section__semester__department__institution",
+            ).get(id=user_id, role="student")
+            student_inst = student.get_institution
+            student_dept = student.get_department
+            assert_same_admin_scope(
+                request.user,
+                institution_id=student_inst.id if student_inst else None,
+                department_id=student_dept.id if student_dept else None,
+                detail="Unauthorized: Student belongs to another institution or department.",
+            )
             today = timezone.localdate()
             DailyDeviceLock.objects.filter(user=student, date=today).delete()
             from apps.accounts.services.audit_service import AuditLogService
@@ -55,7 +86,7 @@ class ResetDailyDeviceLockView(APIView):
                 target_type="User",
                 target_id=student.id,
                 target_label=student.email,
-                institution=student.get_institution,
+                institution=student_inst,
                 metadata={"date": today.isoformat()},
             )
             return Response({"message": f"Daily device lock reset successfully for {student.email}."})

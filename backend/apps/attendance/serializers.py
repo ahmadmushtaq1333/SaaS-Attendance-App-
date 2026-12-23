@@ -62,11 +62,8 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
     def get_session_number(self, obj):
         if hasattr(obj, "session_number"):
             return obj.session_number
-        return AttendanceSession.objects.filter(
-            course_id=obj.course_id,
-        ).filter(
-            Q(start_time__lt=obj.start_time) | Q(start_time=obj.start_time, id__lte=obj.id)
-        ).count()
+        from .session_numbers import get_course_session_number
+        return get_course_session_number(obj)
 
     def get_present_count(self, obj):
         if hasattr(obj, "present_count"):
@@ -144,11 +141,8 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
         num_map = self.context.get("session_number_map")
         if num_map and obj.id in num_map:
             return num_map[obj.id]
-        return AttendanceSession.objects.filter(
-            course_id=obj.course_id,
-        ).filter(
-            Q(start_time__lt=obj.start_time) | Q(start_time=obj.start_time, id__lte=obj.id)
-        ).count()
+        from .session_numbers import get_course_session_number
+        return get_course_session_number(obj)
 
     def get_present_count(self, obj):
         if hasattr(obj, "present_count"):

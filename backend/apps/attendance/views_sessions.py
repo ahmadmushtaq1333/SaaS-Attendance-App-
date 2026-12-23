@@ -23,6 +23,7 @@ from shared.cache_utils import (
     request_matches_etag,
 )
 from .models import AttendanceRecord, AttendanceSession, QRToken
+from .session_numbers import build_course_session_number_map, get_course_session_number
 from .qr_service import (
     FORCE_EXPIRE_OFFSET_SECONDS,
     build_qr_scan_url,
@@ -80,14 +81,20 @@ class AttendanceSessionDetailView(APIView):
             updated_fields.append("expiry_time")
             ws_updates["expiry_time"] = session.expiry_time.isoformat()
 
+            sess_num = get_course_session_number(session)
             AuditLogService.log(
                 actor=request.user,
                 action="session_extended",
                 target_type="AttendanceSession",
                 target_id=session.id,
-                target_label=f"{session.course.name} (+{mins}m)",
+                target_label=f"{session.course.name} · Session {sess_num} (+{mins}m)",
                 institution=session.course.institution,
-                metadata={"extend_minutes": mins, "new_expiry": session.expiry_time.isoformat()},
+                metadata={
+                    "extend_minutes": mins,
+                    "new_expiry": session.expiry_time.isoformat(),
+                    "session_number": sess_num,
+                    "global_session_id": session.id,
+                },
             )
 
         if updated_fields:
@@ -110,6 +117,8 @@ class AttendanceSessionDetailView(APIView):
 
         now = timezone.now()
         was_live = not session.is_replicated and session.expiry_time and session.expiry_time > now
+        # Compute subject-POV session number BEFORE soft-deleting so it matches active chronological order
+        sess_num = get_course_session_number(session)
         session.deleted_at = now
         if session.expiry_time and session.expiry_time > now:
             session.expiry_time = now - timedelta(seconds=FORCE_EXPIRE_OFFSET_SECONDS)
@@ -126,9 +135,14 @@ class AttendanceSessionDetailView(APIView):
             action="session_deleted",
             target_type="AttendanceSession",
             target_id=session.id,
-            target_label=f"{session.course.name} · Session #{session.id}",
+            target_label=f"{session.course.name} · Session {sess_num}",
             institution=session.course.institution,
-            metadata={"topic": session.topic, "start_time": session.start_time.isoformat()},
+            metadata={
+                "topic": session.topic,
+                "start_time": session.start_time.isoformat(),
+                "session_number": sess_num,
+                "global_session_id": session.id,
+            },
         )
 
         if was_live:
@@ -159,18 +173,22 @@ class AttendanceSessionRestoreView(APIView):
         invalidate_session_present_count(session.id)
         invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
 
+        sess_num = get_course_session_number(session)
         AuditLogService.log(
             actor=request.user,
             action="session_restored",
             target_type="AttendanceSession",
             target_id=session.id,
-            target_label=f"{session.course.name} · Session #{session.id}",
+            target_label=f"{session.course.name} · Session {sess_num}",
             institution=session.course.institution,
+            metadata={"session_number": sess_num, "global_session_id": session.id},
         )
 
         return Response({
             "message": "Session restored successfully.",
-            "session": AttendanceSessionListSerializer(session).data,
+            "session": AttendanceSessionListSerializer(
+                session, context={"session_number_map": {session.id: sess_num}}
+            ).data,
         })
 
 
@@ -226,6 +244,7 @@ class AttendanceSessionRosterView(APIView):
 
         resp = Response({
             "session_id": session.id,
+            "session_number": get_course_session_number(session),
             "course_id": session.course_id,
             "course_name": session.course.name,
             "topic": session.topic,
@@ -333,16 +352,7 @@ class AttendanceSessionCreateView(APIView):
             )
 
             # True chronological session numbers only for courses on this page
-            session_number_map = {}
-            per_course_counter = {}
-            for s_id, c_id in (
-                AttendanceSession.objects.filter(course_id__in=page_course_ids)
-                .order_by("course_id", "start_time", "id")
-                .values_list("id", "course_id")
-            ):
-                next_num = per_course_counter.get(c_id, 0) + 1
-                per_course_counter[c_id] = next_num
-                session_number_map[s_id] = next_num
+            session_number_map = build_course_session_number_map(page_course_ids)
 
             return page_items, {
                 "session_number_map": session_number_map,
@@ -535,13 +545,15 @@ class AttendanceSessionStopView(APIView):
         invalidate_session_qr_cache(session.id)
         invalidate_course_caches(session.course_id, institution_id=session.course.institution_id)
 
+        sess_num = get_course_session_number(session)
         AuditLogService.log(
             actor=request.user,
             action="session_stopped",
             target_type="AttendanceSession",
             target_id=session.id,
-            target_label=f"{session.course.name} · Session #{session.id}",
+            target_label=f"{session.course.name} · Session {sess_num}",
             institution=session.course.institution,
+            metadata={"session_number": sess_num, "global_session_id": session.id},
         )
 
         try:

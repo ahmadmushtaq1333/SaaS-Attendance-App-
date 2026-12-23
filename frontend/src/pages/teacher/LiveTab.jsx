@@ -120,6 +120,20 @@ export default function LiveTab({
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
                 {activeSession.course_name || liveCourse?.name || "Live Attendance"}
               </h2>
+              {activeSession.session_number && (
+                <span
+                  className="badge"
+                  style={{
+                    background: "var(--glass-c)",
+                    border: "1px solid var(--glass-border)",
+                    color: "var(--text-primary)",
+                    fontSize: 11,
+                    fontWeight: 700,
+                  }}
+                >
+                  Session {activeSession.session_number}
+                </span>
+              )}
               {isPaused ? (
                 <span className="badge badge-warning" style={{ fontSize: 11 }}>Paused</span>
               ) : (
@@ -426,6 +440,7 @@ export default function LiveTab({
         rotationInterval={rotationInterval}
         loading={qrLoading}
         courseName={activeSession.course_name || liveCourse?.name || ""}
+        sessionNumber={activeSession.session_number || null}
         topic={activeSession.topic || ""}
         presentCount={presentCount}
         totalEnrolled={totalEnrolled}
