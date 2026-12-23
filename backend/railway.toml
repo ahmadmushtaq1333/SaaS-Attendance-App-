@@ -5,7 +5,7 @@ dockerfilePath = "Dockerfile"
 [deploy]
 # preDeployCommand runs ONCE before the new version goes live on Railway.
 # If migrations fail, the deploy is aborted — no bad migration ships itself.
-preDeployCommand = ["python", "manage.py", "migrate", "--noinput"]
+preDeployCommand = ["python manage.py migrate --noinput"]
 startCommand = "bash start.sh"
 healthcheckPath = "/api/health/"
 healthcheckTimeout = 60
