@@ -8,13 +8,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsTeacher
+from apps.accounts.permissions import IsAdminUser, IsTeacher
 from apps.accounts.registration_number import derive_registration_number
 from apps.accounts.services.audit_service import AuditLogService
 from apps.attendance.models import AttendanceRecord, AttendanceSession
 from apps.attendance.session_numbers import get_course_session_number
 from apps.courses.models import Course, CourseInstructor, Enrollment
-from shared.admin_scoping import scope_for_admin
+from apps.institutions.models import Section, Semester
+from shared.admin_scoping import assert_same_admin_scope, scope_for_admin
 from shared.attendance_utils import (
     calculate_attendance_percentage,
     resolve_effective_attendance,
@@ -1081,3 +1082,354 @@ class StudentCourseDetailView(APIView):
             "safety_message": eff["message"],
             "session_log": session_log,
         })
+
+
+class AdminBatchReportView(APIView):
+    """
+    Multi-subject batch/class attendance report for admins.
+    GET /api/reports/admin/batch/?section_id=<id>
+    GET /api/reports/admin/batch/?semester_id=<id>
+    Optional query params: ?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD
+    """
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def get(self, request):
+        raw_section_id = request.query_params.get("section_id")
+        raw_semester_id = request.query_params.get("semester_id")
+
+        if not raw_section_id and not raw_semester_id:
+            return Response(
+                {"error": "Please provide either section_id or semester_id."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        scope_mode = "section" if raw_section_id else "semester"
+        selected_section = None
+        selected_semester = None
+
+        if scope_mode == "section":
+            try:
+                section_id = int(raw_section_id)
+            except (TypeError, ValueError):
+                return Response({"error": "Invalid section_id."}, status=status.HTTP_400_BAD_REQUEST)
+            selected_section = (
+                Section.objects.select_related("semester__department__institution")
+                .filter(id=section_id)
+                .first()
+            )
+            if not selected_section:
+                return Response({"error": "Section not found."}, status=status.HTTP_404_NOT_FOUND)
+            selected_semester = selected_section.semester
+            department = selected_semester.department
+            institution = department.institution
+            assert_same_admin_scope(
+                request.user,
+                institution_id=institution.id,
+                department_id=department.id,
+            )
+            sections = [selected_section]
+        else:
+            try:
+                semester_id = int(raw_semester_id)
+            except (TypeError, ValueError):
+                return Response({"error": "Invalid semester_id."}, status=status.HTTP_400_BAD_REQUEST)
+            selected_semester = (
+                Semester.objects.select_related("department__institution")
+                .filter(id=semester_id)
+                .first()
+            )
+            if not selected_semester:
+                return Response({"error": "Semester not found."}, status=status.HTTP_404_NOT_FOUND)
+            department = selected_semester.department
+            institution = department.institution
+            assert_same_admin_scope(
+                request.user,
+                institution_id=institution.id,
+                department_id=department.id,
+            )
+            sections = list(
+                Section.objects.filter(semester=selected_semester)
+                .select_related("semester__department__institution")
+                .order_by("name", "id")
+            )
+
+        section_ids = [sec.id for sec in sections]
+        section_name_map = {sec.id: sec.name for sec in sections}
+        date_from, date_to = _parse_date_bounds(request)
+        raw_from = request.query_params.get("date_from") or ""
+        raw_to = request.query_params.get("date_to") or ""
+
+        courses = (
+            list(
+                Course.objects.filter(section_id__in=section_ids)
+                .select_related("institution", "department", "section", "section__semester")
+                .prefetch_related("course_instructors__instructor")
+                .order_by("name", "section__name", "id")
+            )
+            if section_ids
+            else []
+        )
+        course_ids = [c.id for c in courses]
+
+        # O(1) Redis MGET epoch signature scoped to institution + included courses
+        epoch_namespaces = [f"admin:inst:{institution.id}"] + [f"course:{cid}" for cid in course_ids]
+        epochs = get_epochs_many(epoch_namespaces)
+        epoch_sig = "_".join(f"{ns}:{epochs[ns]}" for ns in epoch_namespaces)
+        scope_key = f"sec{selected_section.id}" if selected_section else f"sem{selected_semester.id}"
+        cache_key = f"view:admin_batch:{scope_key}:f{raw_from}:t{raw_to}:{epoch_sig}"
+        etag = build_weak_etag(cache_key)
+        if request_matches_etag(request, etag):
+            return build_not_modified_response(etag)
+
+        cached_payload = safe_cache_get(cache_key)
+        if cached_payload is not None:
+            return attach_etag_headers(Response(cached_payload), etag)
+
+        # Fetch all students belonging to the selected section(s)
+        User = get_user_model()
+        student_map = {}
+        if section_ids:
+            for st in (
+                User.objects.filter(role="student", section_id__in=section_ids)
+                .only("id", "email", "full_name", "registration_number", "section_id")
+                .order_by("email")
+            ):
+                student_map[st.id] = st
+
+        # Batch fetch sessions, enrollments, clearances & records across all subjects (<= 3 queries)
+        metrics_by_course = compute_multi_course_metrics(
+            course_ids, date_from=date_from, date_to=date_to
+        )
+
+        # Preserve true chronological course session numbering even when date_from filters earlier classes
+        prior_offsets = {}
+        if date_from is not None and course_ids:
+            prior_offsets = dict(
+                AttendanceSession.objects.filter(course_id__in=course_ids, start_time__lt=date_from)
+                .values("course_id")
+                .annotate(cnt=Count("id"))
+                .values_list("course_id", "cnt")
+            )
+
+        subjects_payload = []
+        student_subjects_map = {}  # student_id -> {str(course_id): {...}}
+
+        for course in courses:
+            sessions, enrollments, attendance_set, session_present_counts, total_sessions = metrics_by_course.get(
+                course.id, ([], [], set(), {}, 0)
+            )
+            prior_offset = prior_offsets.get(course.id, 0)
+            enrolled_total = len(enrollments)
+
+            session_list = []
+            for i, s in enumerate(sessions):
+                p_count = session_present_counts.get(s.id, 0)
+                rate = calculate_attendance_percentage(p_count, enrolled_total) if enrolled_total > 0 else 0.0
+                session_list.append({
+                    "id": s.id,
+                    "session_number": prior_offset + i + 1,
+                    "start_time": s.start_time.isoformat() if s.start_time else None,
+                    "topic": s.topic,
+                    "is_replicated": s.is_replicated,
+                    "present_count": p_count,
+                    "attendance_rate": rate,
+                })
+
+            instructor_names = [
+                ci.instructor.full_name or ci.instructor.email.split("@")[0]
+                for ci in course.course_instructors.all()
+            ]
+
+            course_students_payload = []
+            course_pct_sum = 0.0
+            cleared_count = 0
+            borderline_count = 0
+
+            for enr in enrollments:
+                st = enr.student
+                if st.id not in student_map:
+                    student_map[st.id] = st
+
+                student_sessions = {}
+                attended_count = 0
+                for s in sessions:
+                    present = (enr.id, s.id) in attendance_set
+                    student_sessions[str(s.id)] = present
+                    if present:
+                        attended_count += 1
+
+                eff = resolve_effective_attendance(
+                    attended_count,
+                    total_sessions,
+                    clearance=getattr(enr, "attendance_clearance", None),
+                    target_pct=ATTENDANCE_THRESHOLD,
+                )
+                pct = eff["attendance_percentage"]
+                course_pct_sum += pct
+                reg_no = st.registration_number or derive_registration_number(st.email)
+                tier = (
+                    None
+                    if (total_sessions == 0 or eff["is_cleared"])
+                    else get_tier_for_percentage(pct)
+                )
+                if eff["is_cleared"]:
+                    cleared_count += 1
+                elif eff["is_borderline"]:
+                    borderline_count += 1
+
+                status_label = (
+                    "N/A"
+                    if total_sessions == 0
+                    else "Cleared"
+                    if eff["is_cleared"]
+                    else "Clear"
+                    if pct >= ATTENDANCE_THRESHOLD
+                    else "Short"
+                )
+
+                course_students_payload.append({
+                    "id": st.id,
+                    "email": st.email,
+                    "full_name": st.full_name,
+                    "registration_number": reg_no,
+                    "attended_count": attended_count,
+                    "attendance_percentage": pct,
+                    "raw_attendance_percentage": eff["raw_attendance_percentage"],
+                    "is_cleared": eff["is_cleared"],
+                    "clearance": eff["clearance"],
+                    "is_borderline": eff["is_borderline"],
+                    "gap_to_threshold": eff["gap_to_threshold"],
+                    "sessions": student_sessions,
+                    "tier": tier,
+                })
+
+                student_subjects_map.setdefault(st.id, {})[str(course.id)] = {
+                    "enrolled": True,
+                    "attended_count": attended_count,
+                    "total_sessions": total_sessions,
+                    "attendance_percentage": pct,
+                    "raw_attendance_percentage": eff["raw_attendance_percentage"],
+                    "is_cleared": eff["is_cleared"],
+                    "status": status_label,
+                }
+
+            avg_course_pct = round(course_pct_sum / enrolled_total, 1) if (enrolled_total > 0 and total_sessions > 0) else 0.0
+
+            subjects_payload.append({
+                "course_id": course.id,
+                "course_name": course.name,
+                "institution_name": institution.name,
+                "department_name": department.name,
+                "semester_name": selected_semester.number,
+                "section_id": course.section_id,
+                "section_name": course.section.name if course.section else None,
+                "instructor_names": instructor_names,
+                "threshold": ATTENDANCE_THRESHOLD,
+                "total_sessions": total_sessions,
+                "enrolled_count": enrolled_total,
+                "cleared_count": cleared_count,
+                "borderline_count": borderline_count,
+                "average_percentage": avg_course_pct,
+                "session_list": session_list,
+                "students": course_students_payload,
+            })
+
+        # Build unified student rows across all subjects in the batch
+        students_payload = []
+        overall_pct_sum = 0.0
+        students_with_active_subjects = 0
+        students_with_short = 0
+
+        for st_id, st in student_map.items():
+            reg_no = st.registration_number or derive_registration_number(st.email)
+            st_subj_entries = student_subjects_map.get(st_id, {})
+            subjects_dict = {}
+
+            enrolled_subjects_count = 0
+            overall_attended = 0
+            overall_total_sessions = 0
+            effective_pct_sum = 0.0
+            active_session_subjects = 0
+            short_subjects = 0
+
+            for subj in subjects_payload:
+                cid_str = str(subj["course_id"])
+                entry = st_subj_entries.get(cid_str)
+                if not entry:
+                    subjects_dict[cid_str] = {"enrolled": False}
+                    continue
+
+                subjects_dict[cid_str] = entry
+                enrolled_subjects_count += 1
+                overall_attended += entry["attended_count"]
+                overall_total_sessions += entry["total_sessions"]
+                if entry["total_sessions"] > 0:
+                    active_session_subjects += 1
+                    effective_pct_sum += entry["attendance_percentage"]
+                    if not entry["is_cleared"] and entry["attendance_percentage"] < ATTENDANCE_THRESHOLD:
+                        short_subjects += 1
+
+            # Weighted overall percentage based on total held sessions; respects cleared subjects at threshold
+            if active_session_subjects > 0:
+                overall_pct = round(effective_pct_sum / active_session_subjects, 1)
+                overall_pct_sum += overall_pct
+                students_with_active_subjects += 1
+            else:
+                overall_pct = 0.0
+
+            if short_subjects > 0:
+                students_with_short += 1
+
+            overall_status = (
+                "N/A"
+                if active_session_subjects == 0
+                else "Short"
+                if short_subjects > 0
+                else "Clear"
+            )
+
+            students_payload.append({
+                "id": st.id,
+                "email": st.email,
+                "full_name": st.full_name,
+                "registration_number": reg_no,
+                "section_name": section_name_map.get(st.section_id) or (selected_section.name if selected_section else ""),
+                "subjects": subjects_dict,
+                "enrolled_subjects_count": enrolled_subjects_count,
+                "overall_attended": overall_attended,
+                "overall_total_sessions": overall_total_sessions,
+                "overall_percentage": overall_pct,
+                "subjects_below_threshold": short_subjects,
+                "overall_status": overall_status,
+            })
+
+        students_payload.sort(key=lambda s: ((s.get("registration_number") or "").lower(), s.get("email") or ""))
+
+        batch_avg = (
+            round(overall_pct_sum / students_with_active_subjects, 1)
+            if students_with_active_subjects > 0
+            else 0.0
+        )
+
+        payload = {
+            "institution_id": institution.id,
+            "institution_name": institution.name,
+            "department_id": department.id,
+            "department_name": department.name,
+            "semester_id": selected_semester.id,
+            "semester_name": selected_semester.number,
+            "section_id": selected_section.id if selected_section else None,
+            "section_name": selected_section.name if selected_section else "All Sections",
+            "scope_mode": scope_mode,
+            "date_from": raw_from or None,
+            "date_to": raw_to or None,
+            "threshold": ATTENDANCE_THRESHOLD,
+            "total_students": len(students_payload),
+            "total_subjects": len(subjects_payload),
+            "batch_average_percentage": batch_avg,
+            "students_with_short_attendance": students_with_short,
+            "subjects": subjects_payload,
+            "students": students_payload,
+        }
+        safe_cache_set(cache_key, payload, timeout=COURSE_REPORT_CACHE_TTL)
+        return attach_etag_headers(Response(payload), etag)

@@ -24,9 +24,9 @@ import {
   DEFAULT_CLEARANCE_MARGIN,
   isBorderlineWithinMargin,
 } from "../constants/riskTiers";
-import { formatLocalDate } from "../utils/date";
 import { teacherCache } from "../utils/teacherCache";
 import { reconcileSelectedCourseId } from "../utils/teacherRouteUtils";
+import { splitCourseCodeAndName, formatStackedDayMonth } from "../utils/exportHelpers";
 
 function normalizeViewKey(v) {
   if (v === "override") return "sessions";
@@ -1246,51 +1246,97 @@ export default function Reports({
         </div>
       )}
 
-      {/* Clean A4 Print / PDF Sheet */}
-      {report && (
-        <div className="print-only-sheet">
-          <h2 style={{ margin: "0 0 4px" }}>
-            {report.institution_name || "Quorum"} — Attendance Report
-          </h2>
-          <p style={{ margin: "0 0 12px", fontSize: 12 }}>
-            <strong>Course:</strong> {report.course_name}
-            {report.department_name ? ` · ${report.department_name}` : ""}
-            {report.semester_name ? ` · ${report.semester_name}` : ""}
-            {report.section_name ? ` · ${report.section_name}` : ""}
-            {" · "}
-            <strong>Sessions:</strong> {report.total_sessions}
-            {" · "}
-            <strong>Printed:</strong> {formatLocalDate(new Date().toISOString())}
-          </p>
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Registration No.</th>
-                <th>Name</th>
-                <th>Attended</th>
-                <th>%</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredSummaryStudents.map((st, idx) => (
-                <tr key={st.id}>
-                  <td>{idx + 1}</td>
-                  <td>{getStudentRegNo(st)}</td>
-                  <td>{getStudentDisplayName(st)}</td>
-                  <td>{st.attended_count} / {report.total_sessions}</td>
-                  <td>
-                    {Number(st.attendance_percentage).toFixed(1)}%
-                    {st.is_cleared ? ` (Actual: ${Number(st.raw_attendance_percentage ?? st.attendance_percentage).toFixed(1)}%)` : ""}
+      {/* Detailed A4 Landscape Print Sheet (6-cell header, date-only sessions, 1–2 pages max) */}
+      {report && (() => {
+        const { code: printCode, name: printName } = splitCourseCodeAndName(report.course_name || "");
+        const printInstructor =
+          report.instructor_names?.length
+            ? report.instructor_names.join(", ")
+            : user?.full_name || user?.email?.split("@")[0] || "—";
+        return (
+          <div className="print-only-sheet">
+            <div style={{ background: "#0f172a", color: "#fff", textAlign: "center", fontWeight: 700, fontSize: 11, padding: "4px 6px", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}>
+              {(report.institution_name || "Quorum Academic").toUpperCase()} — ATTENDANCE REPORT
+            </div>
+            <table style={{ marginBottom: 4, fontSize: 8 }}>
+              <tbody>
+                <tr>
+                  <td style={{ width: "50%", background: "#f8fafc", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}>
+                    <strong>Course Code:</strong> {printCode}
                   </td>
-                  <td>{st.is_cleared ? "Cleared (Grace)" : st.attendance_percentage >= 75 ? "Clear" : "Short (<75%)"}</td>
+                  <td style={{ width: "50%", background: "#f8fafc", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}>
+                    <strong>Course Name:</strong> {printName}
+                  </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                <tr>
+                  <td><strong>Department:</strong> {report.department_name || "—"}</td>
+                  <td><strong>Semester:</strong> {report.semester_name || "—"}</td>
+                </tr>
+                <tr>
+                  <td style={{ background: "#f8fafc", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}>
+                    <strong>Section:</strong> {report.section_name || "—"}
+                  </td>
+                  <td style={{ background: "#f8fafc", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}>
+                    <strong>Instructor:</strong> {printInstructor}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <table>
+              <thead>
+                <tr>
+                  <th style={{ width: 16, textAlign: "center" }}>#</th>
+                  <th style={{ width: 60 }}>Reg. No.</th>
+                  <th style={{ width: 88 }}>Name</th>
+                  {sessions.map((sess) => {
+                    const stacked = formatStackedDayMonth(sess.start_time);
+                    const [d, m] = stacked ? stacked.split("\n") : ["—", ""];
+                    return (
+                      <th key={sess.id} style={{ textAlign: "center", fontSize: 5.5, padding: "2px 1px" }}>
+                        <div>{d}</div>
+                        {m && <div style={{ fontWeight: 400 }}>{m}</div>}
+                      </th>
+                    );
+                  })}
+                  <th style={{ textAlign: "center", width: 26 }}>Total</th>
+                  <th style={{ textAlign: "center", width: 28 }}>Attend %</th>
+                  <th style={{ textAlign: "center", width: 38 }}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSummaryStudents.map((st, idx) => (
+                  <tr key={st.id} style={{ background: idx % 2 === 1 ? "#f8fafc" : "#ffffff" }}>
+                    <td style={{ textAlign: "center", color: "#475569" }}>{idx + 1}</td>
+                    <td style={{ whiteSpace: "nowrap", fontWeight: 700 }}>{getStudentRegNo(st)}</td>
+                    <td style={{ whiteSpace: "nowrap", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", maxWidth: 88 }}>
+                      {getStudentDisplayName(st)}
+                    </td>
+                    {sessions.map((sess) => {
+                      const present = st.sessions?.[String(sess.id)] === true;
+                      return (
+                        <td
+                          key={sess.id}
+                          className={present ? "print-cell-p" : "print-cell-a"}
+                          style={{ textAlign: "center", fontWeight: 700 }}
+                        >
+                          {present ? "P" : "A"}
+                        </td>
+                      );
+                    })}
+                    <td style={{ textAlign: "center", whiteSpace: "nowrap", fontWeight: 700 }}>{st.attended_count}/{report.total_sessions}</td>
+                    <td style={{ textAlign: "center", whiteSpace: "nowrap", fontWeight: 700 }}>
+                      {Number(st.attendance_percentage).toFixed(1)}%
+                    </td>
+                    <td style={{ textAlign: "center", whiteSpace: "nowrap", fontWeight: 700 }}>
+                      {st.is_cleared ? `Clr (${Number(st.raw_attendance_percentage ?? st.attendance_percentage).toFixed(1)}%)` : st.attendance_percentage >= 75 ? "Clear" : "Short"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
     </div>
   );
 }

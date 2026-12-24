@@ -1,5 +1,6 @@
 from django.urls import path
 from .views import (
+    AdminBatchReportView,
     CourseReportView,
     TeacherOverviewView,
     StudentCourseProfileView,
@@ -13,6 +14,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("admin/batch/", AdminBatchReportView.as_view(), name="admin_batch_report"),
     path("course/<int:pk>/", CourseReportView.as_view(), name="course_report"),
     path("course/<int:pk>/student/<int:student_id>/", StudentCourseProfileView.as_view(), name="student_course_profile"),
     path("teacher/overview/", TeacherOverviewView.as_view(), name="teacher_overview"),

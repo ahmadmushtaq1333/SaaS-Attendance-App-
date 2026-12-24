@@ -54,7 +54,7 @@ def compute_course_student_metrics(course, date_from=None, date_to=None):
     return sessions, enrollments, attendance_set, session_present_counts, total_sessions
 
 
-def compute_multi_course_metrics(course_ids):
+def compute_multi_course_metrics(course_ids, date_from=None, date_to=None):
     """
     Batched O(1)-query version of compute_course_student_metrics across multiple courses.
     Returns {course_id: (sessions, enrollments, attendance_set, session_present_counts, total_sessions)}
@@ -63,10 +63,16 @@ def compute_multi_course_metrics(course_ids):
     if not course_ids:
         return {}
 
+    sessions_qs = AttendanceSession.objects.filter(course_id__in=course_ids)
+    if date_from is not None:
+        sessions_qs = sessions_qs.filter(start_time__gte=date_from)
+    if date_to is not None:
+        sessions_qs = sessions_qs.filter(start_time__lte=date_to)
+
     sessions_by_course = {cid: [] for cid in course_ids}
     all_session_ids = []
     for s in (
-        AttendanceSession.objects.filter(course_id__in=course_ids)
+        sessions_qs
         .order_by("course_id", "start_time", "id")
         .only("id", "start_time", "course_id", "is_replicated", "topic")
     ):

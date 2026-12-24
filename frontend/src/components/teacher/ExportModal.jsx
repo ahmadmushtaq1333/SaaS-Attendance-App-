@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { X, FileSpreadsheet, FileText, Printer } from "lucide-react";
+import { X, FileSpreadsheet, FileText, Printer, FileDown } from "lucide-react";
 import AnimatedPresence from "../ui/AnimatedPresence";
 import { exportAttendanceCsv, exportAttendanceExcel } from "../../utils/exportExcel";
+import { exportAttendancePdf } from "../../utils/exportPdf";
 import { useToast } from "../ui/ToastProvider";
 
 export default function ExportModal({
@@ -18,14 +19,15 @@ export default function ExportModal({
   const [courseCode, setCourseCode] = useState("");
   const [scope, setScope] = useState("all"); // "all" | "single"
   const [singleSessionId, setSingleSessionId] = useState(() => (sessions[0]?.id ? String(sessions[0].id) : ""));
-  const [exporting, setExporting] = useState(false);
+  const [exportingMode, setExportingMode] = useState(null); // null | "excel" | "pdf"
+  const isExporting = exportingMode !== null;
 
   const instructorFallback =
     user?.full_name || user?.email?.split("@")[0] || "";
 
   const handleExcel = async () => {
     if (!report) return;
-    setExporting(true);
+    setExportingMode("excel");
     try {
       await exportAttendanceExcel(report, courses, activeCourseId, {
         courseCode,
@@ -37,7 +39,25 @@ export default function ExportModal({
     } catch (err) {
       toast.error("Excel export failed: " + (err?.message || "Unknown error"));
     } finally {
-      setExporting(false);
+      setExportingMode(null);
+    }
+  };
+
+  const handlePdf = async () => {
+    if (!report) return;
+    setExportingMode("pdf");
+    try {
+      await exportAttendancePdf(report, courses, activeCourseId, {
+        courseCode,
+        instructorName: instructorFallback,
+        singleSessionId: scope === "single" ? singleSessionId : null,
+      });
+      toast.success("Landscape PDF report downloaded.");
+      onClose?.();
+    } catch (err) {
+      toast.error("PDF export failed: " + (err?.message || "Unknown error"));
+    } finally {
+      setExportingMode(null);
     }
   };
 
@@ -170,18 +190,34 @@ export default function ExportModal({
           <button
             type="button"
             onClick={handleExcel}
-            disabled={exporting || !report}
+            disabled={isExporting || !report}
             className="btn-primary teacher-touch-btn"
             style={{ width: "100%", justifyContent: "center", fontSize: 13.5 }}
           >
-            <FileSpreadsheet size={15} /> {exporting ? "Generating Excel…" : "Download Excel (.xlsx)"}
+            <FileSpreadsheet size={15} /> {exportingMode === "excel" ? "Generating Excel…" : "Download Excel (.xlsx)"}
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePdf}
+            disabled={isExporting || !report}
+            className="btn-secondary teacher-touch-btn"
+            style={{
+              width: "100%",
+              justifyContent: "center",
+              fontSize: 13.5,
+              borderColor: "var(--tier-safe-border)",
+              color: "var(--emerald)",
+            }}
+          >
+            <FileDown size={15} /> {exportingMode === "pdf" ? "Generating PDF…" : "Download PDF (Landscape)"}
           </button>
 
           <div style={{ display: "flex", gap: 8 }}>
             <button
               type="button"
               onClick={handleCsv}
-              disabled={!report}
+              disabled={isExporting || !report}
               className="btn-secondary teacher-touch-btn"
               style={{ flex: 1, justifyContent: "center", fontSize: 13 }}
             >
@@ -190,11 +226,11 @@ export default function ExportModal({
             <button
               type="button"
               onClick={handlePrint}
-              disabled={!report}
+              disabled={isExporting || !report}
               className="btn-secondary teacher-touch-btn"
               style={{ flex: 1, justifyContent: "center", fontSize: 13 }}
             >
-              <Printer size={14} /> Print / Save PDF
+              <Printer size={14} /> Print Sheet
             </button>
           </div>
         </div>

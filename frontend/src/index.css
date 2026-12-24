@@ -2595,10 +2595,16 @@ textarea:focus-visible {
   display: none;
 }
 
+@page {
+  size: A4 landscape;
+  margin: 4mm;
+}
+
 @media print {
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    font-family: "Times New Roman", Times, Georgia, serif !important;
   }
   .app-bg,
   .glass-nav,
@@ -2613,20 +2619,38 @@ textarea:focus-visible {
   .print-only-sheet {
     display: block !important;
     color: #0f172a !important;
+    font-family: "Times New Roman", Times, Georgia, serif !important;
   }
   .print-only-sheet table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 11px;
+    table-layout: fixed;
+    font-family: "Times New Roman", Times, Georgia, serif !important;
+    font-size: 6.4px;
+    line-height: 1.05;
   }
   .print-only-sheet th,
   .print-only-sheet td {
-    border: 1px solid #cbd5e1;
-    padding: 5px 7px;
+    border: 0.5px solid #94a3b8;
+    padding: 0.9px 1px;
     text-align: left;
   }
   .print-only-sheet th {
-    background: #f1f5f9 !important;
+    background: #1e293b !important;
+    color: #ffffff !important;
+    font-weight: 700 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .print-only-sheet .print-cell-p {
+    background: #dcfce7 !important;
+    color: #166534 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .print-only-sheet .print-cell-a {
+    background: #fef2f2 !important;
+    color: #991b1b !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
