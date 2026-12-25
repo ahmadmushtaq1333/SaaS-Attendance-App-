@@ -5,7 +5,7 @@ import UserInspectorPane from "./UserInspectorPane";
 import AnimatedPresence from "../../ui/AnimatedPresence";
 import ConfirmModal from "../../ui/ConfirmModal";
 import { useToast } from "../../ui/ToastProvider";
-import { CheckCircle, Ban, Fingerprint, RefreshCw, X } from "lucide-react";
+import { CheckCircle, Ban, Fingerprint, RefreshCw, X, AlertTriangle } from "lucide-react";
 
 export default function UserDirectory({
   users = [],
@@ -14,6 +14,8 @@ export default function UserDirectory({
   pageSize = 50,
   onPageChange,
   loading = false,
+  fetchError = "",
+  onRetry,
   roleTab,
   setRoleTab,
   searchQuery,
@@ -115,6 +117,24 @@ export default function UserDirectory({
         onConfirm={executeBulkAction}
         onCancel={() => !bulkLoading && setBulkConfirm(null)}
       />
+
+      {/* Inline Fetch Error Banner with 1-Click Retry */}
+      {fetchError && !loading && (
+        <div
+          className="alert alert-warning"
+          role="alert"
+          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+            <AlertTriangle size={15} /> {fetchError}
+          </span>
+          {onRetry && (
+            <button type="button" onClick={onRetry} className="btn-secondary" style={{ padding: "5px 12px", fontSize: 12 }}>
+              <RefreshCw size={12} /> Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Separate Two-Card Master-Detail Split (Design 2) */}
       <div className="directory-split-layout">

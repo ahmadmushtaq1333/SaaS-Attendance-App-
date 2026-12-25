@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, AlertCircle, Clock, ShieldAlert, ArrowRight, ScanLine } from "lucide-react";
+import { CheckCircle2, AlertCircle, Clock, ShieldAlert, ArrowRight, ScanLine, BookOpen, Home, LogOut, WifiOff } from "lucide-react";
 import API from "../services/api";
 import { saveScanOffline } from "../services/offline";
 
@@ -9,9 +9,12 @@ export default function NativeScanOverlay({
   fromLogin = false,
   onDone,
   onOpenScanner,
+  onOpenCourse,
+  onLogout,
 }) {
-  const [state, setState] = useState("processing"); // processing | success | already_recorded | error | wrong_role
+  const [state, setState] = useState("processing"); // processing | success | already_recorded | offline_queued | error | wrong_role
   const [meta, setMeta] = useState({
+    courseId: null,
     courseName: "",
     sessionTopic: "",
     message: "",
@@ -64,11 +67,12 @@ export default function NativeScanOverlay({
         }
         const nowText = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         setMeta({
+          courseId: res.data?.course_id || null,
           courseName: res.data?.course_name || "",
           sessionTopic: res.data?.session_topic || "",
           message: res.data?.already_recorded
-            ? "You're already marked present for this session."
-            : "Your attendance has been recorded.",
+            ? "You are already marked present for this session."
+            : "Your attendance has been verified and recorded.",
           timestamp: nowText,
         });
         setState(res.data?.already_recorded ? "already_recorded" : "success");
@@ -93,12 +97,13 @@ export default function NativeScanOverlay({
           try {
             await saveScanOffline(tokenUuid);
             setMeta({
+              courseId: null,
               courseName: "",
               sessionTopic: "",
-              message: "Couldn't reach server — your scan was saved offline and will sync when reconnected.",
+              message: "Couldn't reach server — your scan was saved offline and will sync automatically when reconnected.",
               timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             });
-            setState("success");
+            setState("offline_queued");
           } catch {
             setMeta({
               courseName: "",
@@ -148,14 +153,17 @@ export default function NativeScanOverlay({
         className="glass-a"
         style={{
           width: "100%",
-          maxWidth: 440,
-          padding: "36px 28px",
-          borderRadius: 20,
+          maxWidth: 380,
+          margin: "0 auto",
+          padding: "26px 20px 20px",
+          borderRadius: 22,
           textAlign: "center",
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
           gap: 16,
+          boxSizing: "border-box",
+          border: "1px solid var(--tier-safe-border)",
         }}
       >
         {state === "processing" && (
@@ -178,62 +186,204 @@ export default function NativeScanOverlay({
           <>
             <div
               style={{
-                width: 68,
-                height: 68,
+                width: 60,
+                height: 60,
                 borderRadius: "50%",
-                background: state === "success" ? "rgba(16, 185, 129, 0.16)" : "rgba(79, 142, 247, 0.16)",
-                border: `1px solid ${state === "success" ? "rgba(16, 185, 129, 0.35)" : "rgba(79, 142, 247, 0.35)"}`,
+                background: "var(--emerald-dim)",
+                border: "1px solid var(--tier-safe-border)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <CheckCircle2 size={30} color="var(--emerald)" />
+            </div>
+
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 20,
+                  fontWeight: 800,
+                  lineHeight: 1.2,
+                  letterSpacing: "-0.02em",
+                  color: "var(--text-primary)",
+                  textWrap: "balance",
+                }}
+              >
+                {state === "success"
+                  ? "Attendance Marked"
+                  : "Already Marked Present"}
+              </h2>
+
+              {meta.courseName && (
+                <div
+                  style={{
+                    width: "100%",
+                    padding: "9px 12px",
+                    borderRadius: 12,
+                    background: "var(--emerald-dim)",
+                    border: "1px solid var(--tier-safe-border)",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 700,
+                      lineHeight: 1.32,
+                      color: "var(--emerald)",
+                      textWrap: "balance",
+                    }}
+                  >
+                    {meta.courseName}
+                  </div>
+                  {meta.sessionTopic && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-secondary)",
+                        marginTop: 2,
+                        textWrap: "balance",
+                      }}
+                    >
+                      {meta.sessionTopic}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  fontSize: 12.5,
+                  color: "var(--text-muted)",
+                  marginTop: 2,
+                }}
+              >
+                <span>
+                  {state === "success"
+                    ? "Verified & saved"
+                    : "Already recorded for this session"}
+                </span>
+                {meta.timestamp && (
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    · <Clock size={12} /> {meta.timestamp}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%", marginTop: 2 }}>
+              {meta.courseId && onOpenCourse ? (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => onOpenCourse(meta.courseId, meta.courseName)}
+                  style={{
+                    width: "100%",
+                    minHeight: 46,
+                    padding: "11px 16px",
+                    borderRadius: 12,
+                    fontSize: 14,
+                    fontWeight: 600,
+                    justifyContent: "center",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <BookOpen size={16} /> Confirm — Open Course
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={meta.courseId && onOpenCourse ? "btn-secondary" : "btn-primary"}
+                onClick={onDone}
+                style={{
+                  width: "100%",
+                  minHeight: 44,
+                  padding: "11px 16px",
+                  borderRadius: 12,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  justifyContent: "center",
+                  boxSizing: "border-box",
+                }}
+              >
+                <Home size={16} /> Main Dashboard
+              </button>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  style={{
+                    width: "100%",
+                    minHeight: 42,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 7,
+                    padding: "10px 16px",
+                    borderRadius: 12,
+                    background: "transparent",
+                    border: "1px solid var(--glass-border)",
+                    color: "var(--text-muted)",
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <LogOut size={15} /> Logout
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {state === "offline_queued" && (
+          <>
+            <div
+              style={{
+                width: 64,
+                height: 64,
+                borderRadius: "50%",
+                background: "rgba(245, 158, 11, 0.14)",
+                border: "1px solid rgba(245, 158, 11, 0.35)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <CheckCircle2
-                size={34}
-                color={state === "success" ? "#10b981" : "var(--emerald)"}
-              />
+              <WifiOff size={30} color="var(--warning)" />
             </div>
-
             <div>
-              <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>
-                {state === "success" ? "Attendance Marked!" : "Already Marked"}
+              <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>
+                Saved Offline (Pending Sync)
               </h2>
-              {meta.courseName && (
-                <div style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)", marginTop: 8 }}>
-                  {meta.courseName}
-                </div>
-              )}
-              {meta.sessionTopic && (
-                <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>
-                  {meta.sessionTopic}
-                </div>
-              )}
-              <p style={{ margin: "10px 0 0", fontSize: 13.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              <p style={{ margin: "8px 0 0", fontSize: 13.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
                 {meta.message}
               </p>
-              {meta.timestamp && (
-                <div
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    fontSize: 12,
-                    color: "var(--text-muted)",
-                    marginTop: 10,
-                  }}
-                >
-                  <Clock size={12} /> {meta.timestamp}
-                </div>
-              )}
             </div>
-
             <button
               type="button"
               className="btn-primary"
               onClick={onDone}
-              style={{ width: "100%", justifyContent: "center", marginTop: 6 }}
+              style={{ width: "100%", justifyContent: "center" }}
             >
-              Go to Dashboard <ArrowRight size={15} />
+              Main Dashboard <ArrowRight size={15} />
             </button>
           </>
         )}

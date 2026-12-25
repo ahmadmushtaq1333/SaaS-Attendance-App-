@@ -1,6 +1,12 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
-from .views_auth import MeView, CustomTokenObtainPairView, CookieTokenRefreshView, LogoutView
+from .views_auth import (
+    MeView,
+    DismissPromotionNoticeView,
+    CustomTokenObtainPairView,
+    CookieTokenRefreshView,
+    LogoutView,
+)
 from .views_otp import SendVerificationCodeView, VerifyEmailView
 from .views_password import RequestPasswordResetView, ConfirmPasswordResetView
 from .views_device import RequestDeviceRebindView, ConfirmDeviceRebindView, ResetDeviceBindingView, ResetDailyDeviceLockView
@@ -18,6 +24,7 @@ urlpatterns = [
     path("refresh/", CookieTokenRefreshView.as_view(), name="token_refresh"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("me/", MeView.as_view(), name="user_me"),
+    path("promotion-notice/dismiss/", DismissPromotionNoticeView.as_view(), name="dismiss_promotion_notice"),
     path("courses/", UserCoursesView.as_view(), name="user_courses"),
     path("notifications/", NotificationsView.as_view(), name="user_notifications"),
     path("teacher-activity/", TeacherActivityView.as_view(), name="teacher_activity"),

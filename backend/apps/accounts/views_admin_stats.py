@@ -152,7 +152,7 @@ class AdminStatsView(APIView):
         )
         live_enrolled_map = (
             dict(
-                Enrollment.objects.filter(course_id__in=live_course_ids)
+                Enrollment.objects.filter(course_id__in=live_course_ids, is_active=True)
                 .values("course_id")
                 .annotate(cnt=Count("student_id", distinct=True))
                 .values_list("course_id", "cnt")
@@ -180,7 +180,11 @@ class AdminStatsView(APIView):
             sessions_qs.filter(start_time__date__gte=start_day)
             .annotate(
                 present_count=Count("records", distinct=True),
-                enrolled_count=Count("course__enrollments", distinct=True),
+                enrolled_count=Count(
+                    "course__enrollments",
+                    filter=Q(course__enrollments__is_active=True),
+                    distinct=True,
+                ),
             )
             .only("id", "start_time", "course_id")
         )
@@ -245,7 +249,7 @@ class AdminStatsView(APIView):
 
             course_enroll_map = (
                 dict(
-                    Enrollment.objects.filter(course_id__in=all_dept_course_ids)
+                    Enrollment.objects.filter(course_id__in=all_dept_course_ids, is_active=True)
                     .values("course_id")
                     .annotate(cnt=Count("student_id", distinct=True))
                     .values_list("course_id", "cnt")
@@ -289,7 +293,9 @@ class AdminStatsView(APIView):
                 dept_student_sets[did].add(sid)
             if all_dept_course_ids:
                 for sid, cid in Enrollment.objects.filter(
-                    course_id__in=all_dept_course_ids, student__role="student"
+                    course_id__in=all_dept_course_ids,
+                    is_active=True,
+                    student__role="student",
                 ).values_list("student_id", "course_id"):
                     did = course_to_dept.get(cid)
                     if did is not None:
@@ -329,7 +335,11 @@ class AdminStatsView(APIView):
         # ── At-risk students (<75% in at least one course with >=1 session, excluding cleared) ───
         at_risk_student_ids = set()
         enrollments = (
-            Enrollment.objects.filter(course__in=courses_qs, attendance_clearance__isnull=True)
+            Enrollment.objects.filter(
+                course__in=courses_qs,
+                is_active=True,
+                attendance_clearance__isnull=True,
+            )
             .values("id", "student_id", "course_id")
         )
         course_session_totals = dict(
@@ -481,7 +491,11 @@ class NotificationsView(APIView):
 
         elif user.role == "student":
             enrollments = list(
-                Enrollment.objects.filter(student=user, attendance_clearance__isnull=True).select_related("course")
+                Enrollment.objects.filter(
+                    student=user,
+                    is_active=True,
+                    attendance_clearance__isnull=True,
+                ).select_related("course")
             )
             if enrollments:
                 course_ids = [e.course_id for e in enrollments]

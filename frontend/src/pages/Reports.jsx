@@ -26,6 +26,11 @@ import {
 } from "../constants/riskTiers";
 import { teacherCache } from "../utils/teacherCache";
 import { reconcileSelectedCourseId } from "../utils/teacherRouteUtils";
+import {
+  buildReportCacheKey,
+  canFetchCourseReportNow,
+  resolveStudentProfileArgs,
+} from "../utils/reportsHelpers";
 import { splitCourseCodeAndName, formatStackedDayMonth } from "../utils/exportHelpers";
 
 function normalizeViewKey(v) {
@@ -67,9 +72,10 @@ export default function Reports({
     }
     return initialCourseId ? String(initialCourseId) : "";
   });
-  const initialCacheKey = `${activeCourseId}||`;
+  const [enrollmentScope, setEnrollmentScope] = useState("active"); // "active" | "archived"
+  const initialCacheKey = buildReportCacheKey(activeCourseId, "", "", "active");
   const initialCachedReport =
-    activeCourseId && courses.some((c) => String(c.id) === String(activeCourseId))
+    activeCourseId && (courses.length === 0 || courses.some((c) => String(c.id) === String(activeCourseId)))
       ? teacherCache.reports.get(initialCacheKey) || null
       : null;
 
@@ -87,6 +93,14 @@ export default function Reports({
   const [sessionsMode, setSessionsMode] = useState(() => (initialSessionId ? "override" : "override"));
   const requestSeqRef = useRef(0);
   const abortControllerRef = useRef(null);
+  const lastRefreshNonceRef = useRef(refreshNonce);
+  const coursesRef = useRef(courses);
+  coursesRef.current = courses;
+  const coursesKey = useMemo(() => courses.map((c) => c.id).join(","), [courses]);
+  const activeCourseValid = useMemo(
+    () => Boolean(activeCourseId) && courses.some((c) => String(c.id) === String(activeCourseId)),
+    [activeCourseId, courses]
+  );
 
   // Date range popover state
   const [dateFrom, setDateFrom] = useState("");
@@ -175,9 +189,10 @@ export default function Reports({
   // Reconcile activeCourseId against the authenticated teacher's assigned courses (security invariant)
   useEffect(() => {
     if (effectiveCoursesLoading) return;
-    const validId = reconcileSelectedCourseId(activeCourseId, courses);
+    const validId = reconcileSelectedCourseId(activeCourseId, coursesRef.current);
     if (validId !== activeCourseId) {
       setActiveCourseId(validId);
+      setEnrollmentScope("active");
       setError("");
       if (onRouteSync) {
         onRouteSync({
@@ -187,15 +202,12 @@ export default function Reports({
         });
       }
     }
-  }, [effectiveCoursesLoading, courses, activeCourseId, activeReportView, onRouteSync]);
+  }, [effectiveCoursesLoading, coursesKey, activeCourseId, activeReportView, onRouteSync]);
 
   const fetchReports = useCallback(
     async ({ silent = false } = {}) => {
-      if (effectiveCoursesLoading) {
-        if (!silent) setLoading(true);
-        return;
-      }
-      if (courses.length === 0) {
+      const currentCourses = coursesRef.current;
+      if (!effectiveCoursesLoading && currentCourses.length === 0) {
         setReport(null);
         setSessions([]);
         setSessionAttendance([]);
@@ -203,7 +215,17 @@ export default function Reports({
         setLoading(false);
         return;
       }
-      if (!activeCourseId || !courses.some((c) => String(c.id) === String(activeCourseId))) {
+      if (!effectiveCoursesLoading && !activeCourseValid) {
+        return;
+      }
+      if (
+        !canFetchCourseReportNow({
+          activeCourseId,
+          coursesLoading: effectiveCoursesLoading,
+          courses: currentCourses,
+        })
+      ) {
+        if (effectiveCoursesLoading && !silent) setLoading(true);
         return;
       }
 
@@ -214,7 +236,7 @@ export default function Reports({
       abortControllerRef.current = ctrl;
       const seq = ++requestSeqRef.current;
 
-      const cacheKey = `${activeCourseId}|${dateFrom}|${dateTo}`;
+      const cacheKey = buildReportCacheKey(activeCourseId, dateFrom, dateTo, enrollmentScope);
       const cached = teacherCache.reports.get(cacheKey);
       if (!silent) {
         setError("");
@@ -230,10 +252,12 @@ export default function Reports({
         const params = new URLSearchParams();
         if (dateFrom) params.set("date_from", dateFrom);
         if (dateTo) params.set("date_to", dateTo);
+        if (enrollmentScope === "archived") params.set("scope", "archived");
         const qs = params.toString() ? `?${params.toString()}` : "";
 
         const res = await API.get(`/reports/course/${activeCourseId}/${qs}`, {
           signal: ctrl.signal,
+          timeout: 8000,
         });
         if (seq !== requestSeqRef.current) return;
 
@@ -261,10 +285,10 @@ export default function Reports({
           setError(err.response?.data?.error || "Failed to fetch report. Check your connection or permissions.");
         }
       } finally {
-        if (!silent && seq === requestSeqRef.current) setLoading(false);
+        if (seq === requestSeqRef.current) setLoading(false);
       }
     },
-    [effectiveCoursesLoading, courses, activeCourseId, dateFrom, dateTo]
+    [effectiveCoursesLoading, activeCourseValid, activeCourseId, dateFrom, dateTo, enrollmentScope]
   );
 
   useEffect(() => {
@@ -274,9 +298,10 @@ export default function Reports({
     };
   }, [fetchReports]);
 
-  // Silent background refresh when parent drawers (StudentDrawer / ActivityDrawer) mutate attendance
+  // Silent background refresh ONLY when refreshNonce actually increments (prevents mount race)
   useEffect(() => {
-    if (refreshNonce > 0) {
+    if (refreshNonce > lastRefreshNonceRef.current) {
+      lastRefreshNonceRef.current = refreshNonce;
       fetchReports({ silent: true });
     }
   }, [refreshNonce, fetchReports]);
@@ -381,6 +406,7 @@ export default function Reports({
 
   const handleCourseChange = (nextCourseId) => {
     setActiveCourseId(nextCourseId);
+    setEnrollmentScope("active");
     onRouteSync?.({ courseId: Number(nextCourseId), reportView: activeReportView, sessionId: null });
   };
 
@@ -394,13 +420,18 @@ export default function Reports({
     });
   };
 
-  const openStudentProfile = (studentId) => {
-    if (onOpenStudent) {
-      onOpenStudent(Number(activeCourseId), studentId);
-    } else {
-      setLocalDrawer({ open: true, studentId });
-    }
-  };
+  const openStudentProfile = useCallback(
+    (firstArg, secondArg) => {
+      const resolved = resolveStudentProfileArgs(activeCourseId, firstArg, secondArg);
+      if (!resolved) return;
+      if (onOpenStudent) {
+        onOpenStudent(resolved.courseId, resolved.studentId);
+      } else {
+        setLocalDrawer({ open: true, studentId: resolved.studentId });
+      }
+    },
+    [activeCourseId, onOpenStudent]
+  );
 
   const eligibleBorderlineStudents = useMemo(
     () =>
@@ -830,39 +861,68 @@ export default function Reports({
         </div>
       ) : (
         <div className="no-print" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {/* Layer 2: Clean 4-Item Course Sub-Tabs (Student-UI Pill Style) */}
-          <div
-            className="quorum-subtabs"
-            role="tablist"
-            aria-label="Course report sections"
-            style={{ alignSelf: "flex-start" }}
-          >
-            {[
-              { id: "summary", label: "Roster", count: totalEnrolled },
-              { id: "alerts", label: "At-Risk Alerts", count: atRiskTotal, isRisk: atRiskTotal > 0 },
-              { id: "sessions", label: "Sessions & Overrides", count: sessions.length },
-              { id: "trends", label: "Trends" },
-            ].map((t) => {
-              const active = activeReportView === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleSubTabChange(t.id)}
-                  className={`quorum-subtab ${active ? "active" : ""}`}
-                >
-                  {active && <span className="quorum-subtab-dot" />}
-                  <span>{t.label}</span>
-                  {t.count !== undefined && (
-                    <span className={`quorum-subtab-count ${t.isRisk ? "risk" : ""}`}>
-                      {t.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          {/* Layer 2: Clean 4-Item Course Sub-Tabs + Previous Semester Attendance Toggle */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+            <div
+              className="quorum-subtabs"
+              role="tablist"
+              aria-label="Course report sections"
+            >
+              {[
+                { id: "summary", label: "Roster", count: totalEnrolled },
+                { id: "alerts", label: "At-Risk Alerts", count: atRiskTotal, isRisk: atRiskTotal > 0 },
+                { id: "sessions", label: "Sessions & Overrides", count: sessions.length },
+                { id: "trends", label: "Trends" },
+              ].map((t) => {
+                const active = activeReportView === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSubTabChange(t.id)}
+                    className={`quorum-subtab ${active ? "active" : ""}`}
+                  >
+                    {active && <span className="quorum-subtab-dot" />}
+                    <span>{t.label}</span>
+                    {t.count !== undefined && (
+                      <span className={`quorum-subtab-count ${t.isRisk ? "risk" : ""}`}>
+                        {t.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {((report?.archived_count || 0) > 0 || enrollmentScope === "archived") && (
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                <div className="quorum-segmented" role="group" aria-label="Enrollment scope">
+                  <button
+                    type="button"
+                    onClick={() => setEnrollmentScope("active")}
+                    aria-pressed={enrollmentScope === "active"}
+                    className={`quorum-seg-btn ${enrollmentScope === "active" ? "active" : ""}`}
+                  >
+                    Active Students ({report?.active_count ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEnrollmentScope("archived")}
+                    aria-pressed={enrollmentScope === "archived"}
+                    className={`quorum-seg-btn ${enrollmentScope === "archived" ? "active" : ""}`}
+                  >
+                    Previous Semester Attendance ({report?.archived_count ?? 0})
+                  </button>
+                </div>
+                {enrollmentScope === "archived" && (
+                  <span className="text-meta" style={{ fontSize: 11.5 }}>
+                    Read-only attendance records from students promoted out of this course.
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Animated Sub-Tab Content */}
@@ -947,8 +1007,8 @@ export default function Reports({
                     </div>
                   </div>
 
-                  {/* Calm Sapphire Borderline Clearance Strip (only when applicable) */}
-                  {anyBorderlineOrCleared && (
+                  {/* Calm Sapphire Borderline Clearance Strip (only for active enrollments) */}
+                  {anyBorderlineOrCleared && enrollmentScope !== "archived" && (
                     <div
                       style={{
                         padding: "10px 18px",
@@ -1050,7 +1110,7 @@ export default function Reports({
                                     <span style={{ fontWeight: 700, fontSize: 14, color: tier.color, fontVariantNumeric: "tabular-nums" }}>
                                       {Number(student.attendance_percentage).toFixed(1)}%
                                     </span>
-                                    {student.is_cleared && (
+                                    {student.is_cleared && enrollmentScope !== "archived" && (
                                       <span style={{ fontSize: 11, color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
                                         (Actual: {rawPct.toFixed(1)}%)
                                       </span>
@@ -1067,7 +1127,7 @@ export default function Reports({
                               <td>
                                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                                   <TierBadge tierKey={tier.key} isCleared={student.is_cleared} compact />
-                                  {student.is_cleared && (
+                                  {student.is_cleared && enrollmentScope !== "archived" && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1092,7 +1152,7 @@ export default function Reports({
                                       <RotateCcw size={11} /> Revoke
                                     </button>
                                   )}
-                                  {isEligible && (
+                                  {isEligible && enrollmentScope !== "archived" && (
                                     <button
                                       type="button"
                                       onClick={(e) => {

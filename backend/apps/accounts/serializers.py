@@ -16,11 +16,47 @@ class WebAuthnCredentialSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     institution_name = serializers.CharField(source="institution.name", read_only=True)
     webauthn_credentials = WebAuthnCredentialSerializer(many=True, read_only=True)
+    pending_promotion_notice = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomUser
-        fields = ("id", "email", "full_name", "role", "institution", "institution_name", "date_joined", "is_staff", "is_superuser", "registration_number", "is_email_verified", "webauthn_credentials")
-        read_only_fields = ("id", "date_joined", "is_staff", "is_superuser")
+        fields = (
+            "id",
+            "email",
+            "full_name",
+            "role",
+            "institution",
+            "institution_name",
+            "date_joined",
+            "is_staff",
+            "is_superuser",
+            "is_graduated",
+            "registration_number",
+            "is_email_verified",
+            "webauthn_credentials",
+            "pending_promotion_notice",
+        )
+        read_only_fields = ("id", "date_joined", "is_staff", "is_superuser", "is_graduated")
+
+    def get_pending_promotion_notice(self, obj):
+        if obj.role != "student":
+            return None
+        from apps.institutions.models import StudentPromotionNotice
+
+        notice = (
+            StudentPromotionNotice.objects.filter(student=obj, is_dismissed=False)
+            .order_by("-created_at", "-id")
+            .first()
+        )
+        if not notice:
+            return None
+        return {
+            "id": notice.id,
+            "notice_type": notice.notice_type,
+            "title": notice.title,
+            "message": notice.message,
+            "created_at": notice.created_at.isoformat(),
+        }
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):

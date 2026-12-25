@@ -53,6 +53,7 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         Section, on_delete=models.SET_NULL, null=True, blank=True, related_name="users"
     )
     is_active = models.BooleanField(default=True)
+    is_graduated = models.BooleanField(default=False, db_index=True)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(auto_now_add=True)
     

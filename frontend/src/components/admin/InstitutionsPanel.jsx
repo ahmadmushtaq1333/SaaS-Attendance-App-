@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import API from "../../services/api";
 import {
   Plus, School, Edit, Trash, Check, X, ChevronDown, ChevronRight,
-  BookOpen, Layers, Layout, AlertTriangle
+  BookOpen, Layers, Layout, AlertTriangle, GraduationCap
 } from "lucide-react";
 import ConfirmModal from "../ui/ConfirmModal";
 import { SkeletonTable } from "../ui/Skeleton";
@@ -83,7 +83,7 @@ function SectionRow({ section, onAskDelete, onEdit }) {
   );
 }
 
-function SemesterBlock({ semester, onAskDeleteSemester, onEditSemester, askConfirm, toast }) {
+function SemesterBlock({ semester, institutionId, departmentId, onAskDeleteSemester, onEditSemester, onPromoteSemester, askConfirm, toast }) {
   const [open, setOpen] = useState(false);
   const [sections, setSections] = useState([]);
   const [newSectionName, setNewSectionName] = useState("");
@@ -167,6 +167,28 @@ function SemesterBlock({ semester, onAskDeleteSemester, onEditSemester, askConfi
         </div>
         {!editing && (
           <div style={{ display: "flex", gap: 4 }} onClick={(e) => e.stopPropagation()}>
+            {onPromoteSemester && (
+              <button
+                type="button"
+                onClick={() =>
+                  onPromoteSemester({
+                    institutionId,
+                    departmentId,
+                    semesterId: semester.id,
+                  })
+                }
+                className="btn-secondary"
+                style={{
+                  padding: "3px 8px",
+                  fontSize: 11.5,
+                  color: "var(--emerald)",
+                  borderColor: "var(--tier-safe-border)",
+                }}
+                title="Promote this semester batch to the next semester"
+              >
+                <GraduationCap size={12} /> Promote
+              </button>
+            )}
             <button type="button" onClick={() => setEditing(true)} className="btn-secondary" style={{ padding: "3px 7px" }}>
               <Edit size={11} />
             </button>
@@ -212,7 +234,7 @@ function SemesterBlock({ semester, onAskDeleteSemester, onEditSemester, askConfi
   );
 }
 
-function DepartmentBlock({ dept, onAskDeleteDept, onEditDept, askConfirm, toast }) {
+function DepartmentBlock({ dept, institutionId, onAskDeleteDept, onEditDept, onPromoteSemester, askConfirm, toast }) {
   const [open, setOpen] = useState(false);
   const [semesters, setSemesters] = useState([]);
   const [addingSem, setAddingSem] = useState(false);
@@ -319,8 +341,11 @@ function DepartmentBlock({ dept, onAskDeleteDept, onEditDept, askConfirm, toast 
             <SemesterBlock
               key={sem.id}
               semester={sem}
+              institutionId={institutionId}
+              departmentId={dept.id}
               onAskDeleteSemester={askDeleteSemester}
               onEditSemester={editSemester}
+              onPromoteSemester={onPromoteSemester}
               askConfirm={askConfirm}
               toast={toast}
             />
@@ -354,7 +379,7 @@ function DepartmentBlock({ dept, onAskDeleteDept, onEditDept, askConfirm, toast 
   );
 }
 
-function InstitutionBlock({ inst, onAskDelete, onEdit, askConfirm, toast }) {
+function InstitutionBlock({ inst, onAskDelete, onEdit, onPromoteSemester, askConfirm, toast }) {
   const [open, setOpen] = useState(false);
   const [depts, setDepts] = useState([]);
   const [addingDept, setAddingDept] = useState(false);
@@ -503,8 +528,10 @@ function InstitutionBlock({ inst, onAskDelete, onEdit, askConfirm, toast }) {
             <DepartmentBlock
               key={dept.id}
               dept={dept}
+              institutionId={inst.id}
               onAskDeleteDept={askDeleteDept}
               onEditDept={editDept}
+              onPromoteSemester={onPromoteSemester}
               askConfirm={askConfirm}
               toast={toast}
             />
@@ -537,7 +564,7 @@ function InstitutionBlock({ inst, onAskDelete, onEdit, askConfirm, toast }) {
   );
 }
 
-export default function InstitutionsPanel({ user, intent, searchFilter = "", onDataChanged }) {
+export default function InstitutionsPanel({ user, intent, searchFilter = "", onDataChanged, onPromoteSemester }) {
   const toast = useToast();
   const [subTab, setSubTab] = useState("hierarchy"); // "hierarchy" | "create"
   const [institutions, setInstitutions] = useState([]);
@@ -733,6 +760,7 @@ export default function InstitutionsPanel({ user, intent, searchFilter = "", onD
                     inst={inst}
                     onAskDelete={isSuper ? askDeleteInstitution : null}
                     onEdit={isSuper ? handleEdit : null}
+                    onPromoteSemester={onPromoteSemester}
                     askConfirm={setConfirmState}
                     toast={toast}
                   />

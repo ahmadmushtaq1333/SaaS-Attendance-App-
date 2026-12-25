@@ -120,6 +120,15 @@ export default function TeacherConsole({
     [navigate]
   );
 
+  const handleReportsRouteSync = useCallback(
+    (sync) => navigate({ tab: "reports", ...sync }, { replace: true }),
+    [navigate]
+  );
+
+  const handleReportsDataMutated = useCallback(() => {
+    fetchOverview({ silent: true });
+  }, [fetchOverview]);
+
   const handleGlobalDataRefresh = useCallback(() => {
     teacherCache.reports.clear();
     teacherCache.history.clear();
@@ -214,10 +223,10 @@ export default function TeacherConsole({
             initialReportView={reportView}
             initialSessionId={sessionId}
             refreshNonce={reportsRefreshNonce}
-            onRouteSync={(sync) => navigate({ tab: "reports", ...sync }, { replace: true })}
+            onRouteSync={handleReportsRouteSync}
             onOpenStudent={openStudent}
             onUpdateTopic={updateSessionTopic}
-            onDataMutated={() => fetchOverview({ silent: true })}
+            onDataMutated={handleReportsDataMutated}
           />
         )}
       </FadeSwitch>

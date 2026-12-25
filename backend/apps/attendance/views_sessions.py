@@ -214,7 +214,7 @@ class AttendanceSessionRosterView(APIView):
             return build_not_modified_response(roster_etag)
 
         enrollments = list(
-            Enrollment.objects.filter(course=session.course)
+            Enrollment.objects.filter(course=session.course, is_active=True)
             .select_related("student")
             .order_by("student__email")
         )
@@ -345,7 +345,7 @@ class AttendanceSessionCreateView(APIView):
 
             # Enrolled counts only for courses on this page (1 flat aggregate query)
             enrolled_count_map = dict(
-                Enrollment.objects.filter(course_id__in=page_course_ids)
+                Enrollment.objects.filter(course_id__in=page_course_ids, is_active=True)
                 .values("course_id")
                 .annotate(cnt=Count("student_id", distinct=True))
                 .values_list("course_id", "cnt")

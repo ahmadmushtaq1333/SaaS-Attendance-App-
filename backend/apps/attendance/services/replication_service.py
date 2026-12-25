@@ -150,7 +150,7 @@ class AttendanceReplicationService:
         # Build a lookup of students enrolled in the target course
         target_enrollments = {
             e.student_id: e
-            for e in Enrollment.objects.filter(course=target_course)
+            for e in Enrollment.objects.filter(course=target_course, is_active=True)
         }
 
         records_to_create = []

@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import action
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.db.models import Count, Exists, OuterRef, Q
 import csv, json, openpyxl, random, string
 from django.db import transaction
 from django.core.exceptions import ValidationError
@@ -27,6 +27,9 @@ class AdminUserViewSet(viewsets.ModelViewSet):
     serializer_class = UserAdminSerializer
     
     def get_queryset(self):
+        from .models.webauthn import WebAuthnCredential
+
+        role = self.request.query_params.get("role")
         queryset = User.objects.select_related(
             "institution",
             "department",
@@ -35,13 +38,23 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             "section__semester__department",
             "section__semester__department__institution",
             "device_binding",
-        ).prefetch_related(
-            "courses_taught",
-            "courses_taught__department",
-            "courses_taught__section",
-            "webauthn_credentials",
-            "enrollments",
-        ).all()
+        ).annotate(
+            _active_enrollments_count=Count(
+                "enrollments",
+                filter=Q(enrollments__is_active=True),
+                distinct=True,
+            ),
+            _has_passkey=Exists(
+                WebAuthnCredential.objects.filter(user_id=OuterRef("pk"))
+            ),
+        )
+        # Skip heavy courses_taught prefetch when listing only students
+        if role != "student":
+            queryset = queryset.prefetch_related(
+                "courses_taught",
+                "courses_taught__department",
+                "courses_taught__section",
+            )
         if not self.request.user.is_superuser:
             if self.request.user.institution_id:
                 queryset = queryset.filter(build_user_institution_q(self.request.user.institution_id))
@@ -54,7 +67,6 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                 Q(institution_id=inst_id) | 
                 Q(section__semester__department__institution_id=inst_id)
             )
-        role = self.request.query_params.get("role")
         if role:
             queryset = queryset.filter(role=role)
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import API from "../../services/api";
 import { Plus, UserPlus, Check, Download, AlertTriangle, Users, FileSpreadsheet, Sparkles } from "lucide-react";
 import ExcelImportPanel from "./ExcelImportPanel";
@@ -15,12 +15,15 @@ export default function UsersPanel({ user, intent, externalSearch = "", onDataCh
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
   const [loadingUsers, setLoadingUsers] = useState(true);
+  const [fetchError, setFetchError] = useState("");
   const [roleTab, setRoleTab] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [unverifiedOnly, setUnverifiedOnly] = useState(false);
   const [roleCounts, setRoleCounts] = useState({ all: 0, teacher: 0, student: 0, admin: 0 });
+  const usersAbortRef = useRef(null);
+  const usersSeqRef = useRef(0);
 
   // Shared metadata
   const [institutions, setInstitutions] = useState([]);
@@ -73,19 +76,33 @@ export default function UsersPanel({ user, intent, externalSearch = "", onDataCh
     }
   }, [intent]);
 
-  // Debounce search input
+  // Debounce search input (resets page synchronously when debounced term changes)
   useEffect(() => {
+    const trimmed = searchQuery.trim();
     const t = setTimeout(() => {
-      setDebouncedSearch(searchQuery.trim());
-      setPage(1);
+      if (trimmed !== debouncedSearch) {
+        setDebouncedSearch(trimmed);
+        setPage(1);
+      }
     }, 250);
     return () => clearTimeout(t);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
 
-  // Reset to page 1 when filters change
-  useEffect(() => {
+  // Synchronous filter setters so page=1 applies in the same render batch (eliminates DRF 404 Invalid page race)
+  const handleRoleTabChange = useCallback((nextRole) => {
+    setRoleTab(nextRole);
     setPage(1);
-  }, [roleTab, departmentFilter, unverifiedOnly]);
+  }, []);
+
+  const handleDepartmentFilterChange = useCallback((nextDept) => {
+    setDepartmentFilter(nextDept);
+    setPage(1);
+  }, []);
+
+  const handleUnverifiedOnlyChange = useCallback((nextVal) => {
+    setUnverifiedOnly((prev) => (typeof nextVal === "function" ? nextVal(prev) : nextVal));
+    setPage(1);
+  }, []);
 
   const fetchCounts = useCallback(async () => {
     try {
@@ -103,7 +120,15 @@ export default function UsersPanel({ user, intent, externalSearch = "", onDataCh
   }, []);
 
   const fetchUsers = useCallback(async () => {
+    if (usersAbortRef.current) {
+      usersAbortRef.current.abort();
+    }
+    const ctrl = new AbortController();
+    usersAbortRef.current = ctrl;
+    const seq = ++usersSeqRef.current;
+
     setLoadingUsers(true);
+    setFetchError("");
     try {
       const params = { page };
       if (roleTab !== "all") params.role = roleTab;
@@ -111,19 +136,41 @@ export default function UsersPanel({ user, intent, externalSearch = "", onDataCh
       if (departmentFilter !== "all") params.department = departmentFilter;
       if (unverifiedOnly) params.is_email_verified = "false";
 
-      const res = await API.get("/admin/users/", { params });
+      const res = await API.get("/admin/users/", { params, signal: ctrl.signal });
+      if (seq !== usersSeqRef.current) return;
       const results = res.data.results || res.data || [];
       setUsers(results);
       setTotalCount(res.data.count ?? results.length);
-    } catch {
-      toast.error("Failed to fetch user accounts.");
+      setFetchError("");
+    } catch (err) {
+      if (
+        err?.code === "ERR_CANCELED" ||
+        err?.name === "CanceledError" ||
+        err?.name === "AbortError" ||
+        seq !== usersSeqRef.current
+      ) {
+        return;
+      }
+      // Auto-recover if a page > 1 becomes out of range after filtering/deletion
+      if (err?.response?.status === 404 && page > 1) {
+        setPage(1);
+        return;
+      }
+      const msg = err?.response?.data?.detail || "Failed to fetch user accounts.";
+      setFetchError(msg);
+      toast.error(msg);
     } finally {
-      setLoadingUsers(false);
+      if (seq === usersSeqRef.current) {
+        setLoadingUsers(false);
+      }
     }
   }, [page, roleTab, debouncedSearch, departmentFilter, unverifiedOnly, toast]);
 
   useEffect(() => {
     fetchUsers();
+    return () => {
+      usersAbortRef.current?.abort();
+    };
   }, [fetchUsers]);
 
   useEffect(() => {
@@ -349,14 +396,16 @@ export default function UsersPanel({ user, intent, externalSearch = "", onDataCh
             pageSize={50}
             onPageChange={setPage}
             loading={loadingUsers}
+            fetchError={fetchError}
+            onRetry={fetchUsers}
             roleTab={roleTab}
-            setRoleTab={setRoleTab}
+            setRoleTab={handleRoleTabChange}
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
             departmentFilter={departmentFilter}
-            setDepartmentFilter={setDepartmentFilter}
+            setDepartmentFilter={handleDepartmentFilterChange}
             unverifiedOnly={unverifiedOnly}
-            setUnverifiedOnly={setUnverifiedOnly}
+            setUnverifiedOnly={handleUnverifiedOnlyChange}
             counts={roleCounts}
             institutions={institutions}
             departments={allDepartments}

@@ -3,6 +3,8 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework import status
 from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from .serializers import UserSerializer, CustomTokenObtainPairSerializer
 from shared.ratelimit import simple_ratelimit
@@ -25,6 +27,26 @@ class MeView(APIView):
                 serializer.save()
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class DismissPromotionNoticeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.institutions.models import StudentPromotionNotice
+
+        notice_id = (request.data or {}).get("notice_id")
+        qs = StudentPromotionNotice.objects.filter(
+            student=request.user,
+            is_dismissed=False,
+        )
+        if notice_id:
+            try:
+                qs = qs.filter(id=int(notice_id))
+            except (TypeError, ValueError):
+                pass
+        updated = qs.update(is_dismissed=True, dismissed_at=timezone.now())
+        return Response({"dismissed": updated > 0, "count": updated}, status=status.HTTP_200_OK)
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
@@ -78,7 +100,26 @@ class CookieTokenRefreshView(TokenRefreshView):
                 data['refresh'] = refresh_token
                 request._full_data = data
 
-        response = super().post(request, *args, **kwargs)
+        try:
+            response = super().post(request, *args, **kwargs)
+        except get_user_model().DoesNotExist:
+            is_secure, samesite_policy = get_cookie_policy(request)
+            response = Response(
+                {"detail": "Session invalid or user no longer exists."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+            for cookie_name in ['access_token', 'refresh_token']:
+                response.set_cookie(
+                    cookie_name,
+                    '',
+                    max_age=0,
+                    expires='Thu, 01 Jan 1970 00:00:00 GMT',
+                    path='/',
+                    httponly=True,
+                    samesite=samesite_policy,
+                    secure=is_secure,
+                )
+            return response
         if response.status_code == 200:
             access_token = response.data.get('access')
             is_secure, samesite_policy = get_cookie_policy(request)
@@ -115,6 +156,7 @@ class CookieTokenRefreshView(TokenRefreshView):
 
 
 class LogoutView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):

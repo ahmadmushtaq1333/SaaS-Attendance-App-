@@ -25,6 +25,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
   // Single-course report state
   const [courses, setCourses] = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState("");
+  const [courseScope, setCourseScope] = useState("active"); // "active" | "archived"
   const [report, setReport] = useState(null);
   const [loadingCourses, setLoadingCourses] = useState(true);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -41,6 +42,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
   const [selectedSecId, setSelectedSecId] = useState("ALL"); // "ALL" | section id
   const [batchDateFrom, setBatchDateFrom] = useState("");
   const [batchDateTo, setBatchDateTo] = useState("");
+  const [batchIncludeArchived, setBatchIncludeArchived] = useState(false);
   const [batchReport, setBatchReport] = useState(null);
   const [loadingHierarchy, setLoadingHierarchy] = useState(false);
   const [loadingBatch, setLoadingBatch] = useState(false);
@@ -68,7 +70,8 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
     if (!selectedCourseId) return;
     setLoadingReport(true);
     try {
-      const res = await API.get(`/reports/course/${selectedCourseId}/`);
+      const qs = courseScope === "archived" ? "?scope=archived" : "";
+      const res = await API.get(`/reports/course/${selectedCourseId}/${qs}`);
       setReport(res.data);
     } catch {
       toast.error("Failed to load attendance report.");
@@ -76,7 +79,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
     } finally {
       setLoadingReport(false);
     }
-  }, [selectedCourseId, toast]);
+  }, [selectedCourseId, courseScope, toast]);
 
   useEffect(() => {
     fetchReport();
@@ -194,6 +197,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
       }
       if (batchDateFrom) params.set("date_from", batchDateFrom);
       if (batchDateTo) params.set("date_to", batchDateTo);
+      if (batchIncludeArchived) params.set("include_archived", "1");
 
       const res = await API.get(`/reports/admin/batch/?${params.toString()}`);
       setBatchReport(res.data);
@@ -204,7 +208,7 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
     } finally {
       setLoadingBatch(false);
     }
-  }, [mode, selectedSemId, selectedSecId, batchDateFrom, batchDateTo, toast]);
+  }, [mode, selectedSemId, selectedSecId, batchDateFrom, batchDateTo, batchIncludeArchived, toast]);
 
   useEffect(() => {
     fetchBatchReport();
@@ -337,7 +341,10 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
               <select
                 className="form-input"
                 value={selectedCourseId}
-                onChange={(e) => setSelectedCourseId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedCourseId(e.target.value);
+                  setCourseScope("active");
+                }}
                 disabled={loadingCourses || courses.length === 0}
                 style={{ width: "min(100%, 340px)", minWidth: 0, flex: "1 1 220px", padding: "8px 12px", fontSize: 13 }}
               >
@@ -380,6 +387,45 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
                 </button>
               </div>
             </div>
+
+            {/* Previous Semester Attendance Read-Only Toggle (when archived enrollments exist) */}
+            {((report?.archived_count || 0) > 0 || courseScope === "archived") && (
+              <div
+                className="admin-surface"
+                style={{
+                  padding: "10px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div className="quorum-segmented" role="group" aria-label="Course enrollment scope">
+                  <button
+                    type="button"
+                    onClick={() => setCourseScope("active")}
+                    aria-pressed={courseScope === "active"}
+                    className={`quorum-seg-btn ${courseScope === "active" ? "active" : ""}`}
+                  >
+                    Active Students ({report?.active_count ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCourseScope("archived")}
+                    aria-pressed={courseScope === "archived"}
+                    className={`quorum-seg-btn ${courseScope === "archived" ? "active" : ""}`}
+                  >
+                    Previous Semester Attendance ({report?.archived_count ?? 0})
+                  </button>
+                </div>
+                <span className="text-meta" style={{ fontSize: 12 }}>
+                  {courseScope === "archived"
+                    ? "Read-only attendance records from students promoted out of this course."
+                    : "Switch to view read-only historical attendance for promoted batches."}
+                </span>
+              </div>
+            )}
 
             {/* Summary Cards */}
             {report && (
@@ -624,8 +670,39 @@ export default function AdminReportsPanel({ externalSearch = "" }) {
               </div>
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  Both Excel and PDF exports include the <strong>Batch Summary</strong> sheet plus full session-by-session <strong>P / A</strong> sheets for every subject.
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Both Excel and PDF exports include the <strong>Batch Summary</strong> sheet plus full session-by-session <strong>P / A</strong> sheets for every subject.
+                  </div>
+                  {((batchReport?.archived_enrollments_count || 0) > 0 || batchIncludeArchived) && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <div className="quorum-segmented" role="group" aria-label="Batch attendance scope">
+                        <button
+                          type="button"
+                          onClick={() => setBatchIncludeArchived(false)}
+                          aria-pressed={!batchIncludeArchived}
+                          className={`quorum-seg-btn ${!batchIncludeArchived ? "active" : ""}`}
+                          style={{ padding: "4px 10px", fontSize: 11.5 }}
+                        >
+                          Active Batch
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBatchIncludeArchived(true)}
+                          aria-pressed={batchIncludeArchived}
+                          className={`quorum-seg-btn ${batchIncludeArchived ? "active" : ""}`}
+                          style={{ padding: "4px 10px", fontSize: 11.5 }}
+                        >
+                          Previous Semester Attendance
+                        </button>
+                      </div>
+                      <span className="text-meta" style={{ fontSize: 11.5 }}>
+                        {batchIncludeArchived
+                          ? "Showing read-only historical records including promoted students."
+                          : `${batchReport?.archived_enrollments_count || 0} archived enrollment(s) available from previous batch.`}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

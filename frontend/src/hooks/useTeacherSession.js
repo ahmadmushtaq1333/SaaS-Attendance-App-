@@ -5,6 +5,7 @@ import { useQrRotation } from "./useQrRotation";
 import { useSessionWebSocket } from "./useSessionWebSocket";
 import { useToast } from "../components/ui/ToastProvider";
 import { teacherCache } from "../utils/teacherCache";
+import { haveCourseListsChanged } from "../utils/reportsHelpers";
 
 const DURATION_STORAGE_PREFIX = "quorum_course_duration_";
 
@@ -33,8 +34,8 @@ export function saveCourseDuration(courseId, minutes) {
 export function useTeacherSession() {
   const toast = useToast();
 
-  const [courses, setCourses] = useState([]);
-  const [coursesLoading, setCoursesLoading] = useState(true);
+  const [courses, setCourses] = useState(() => teacherCache.courses || []);
+  const [coursesLoading, setCoursesLoading] = useState(() => !teacherCache.courses);
   const [overview, setOverview] = useState(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
 
@@ -62,16 +63,16 @@ export function useTeacherSession() {
   }, []);
 
   const fetchCourses = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setCoursesLoading(true);
+    if (!silent && !teacherCache.courses) setCoursesLoading(true);
     try {
       const res = await API.get("/auth/courses/");
       const list = Array.isArray(res.data) ? res.data : [];
       teacherCache.courses = list;
-      setCourses(list);
+      setCourses((prev) => (haveCourseListsChanged(prev, list) ? list : prev));
     } catch {
       setError("Failed to fetch assigned courses.");
     } finally {
-      if (!silent) setCoursesLoading(false);
+      setCoursesLoading(false);
     }
   }, []);
 

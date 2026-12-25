@@ -29,12 +29,12 @@ class UserAdminSerializer(serializers.ModelSerializer):
         fields = (
             "id", "email", "full_name", "role", "institution", "institution_name",
             "department", "department_name", "semester_number",
-            "section", "section_name", "is_active", "date_joined", "password",
+            "section", "section_name", "is_active", "is_graduated", "date_joined", "password",
             "registration_number", "is_email_verified",
             "has_bound_device", "has_passkey", "bound_since", "device_last_seen", "assigned_courses", "enrolled_courses_count",
             "computed_institution", "computed_department", "computed_semester"
         )
-        read_only_fields = ("id", "date_joined", "has_bound_device", "has_passkey", "bound_since", "device_last_seen", "assigned_courses", "enrolled_courses_count")
+        read_only_fields = ("id", "date_joined", "is_graduated", "has_bound_device", "has_passkey", "bound_since", "device_last_seen", "assigned_courses", "enrolled_courses_count")
 
     def get_computed_institution(self, obj):
         inst = obj.get_institution
@@ -75,9 +75,12 @@ class UserAdminSerializer(serializers.ModelSerializer):
 
     def get_enrolled_courses_count(self, obj):
         if obj.role == "student":
+            annotated = getattr(obj, "_active_enrollments_count", None)
+            if annotated is not None:
+                return annotated
             if hasattr(obj, '_prefetched_objects_cache') and 'enrollments' in obj._prefetched_objects_cache:
-                return len(obj.enrollments.all())
-            return obj.enrollments.count()
+                return sum(1 for e in obj.enrollments.all() if getattr(e, "is_active", True))
+            return obj.enrollments.filter(is_active=True).count()
         return 0
 
     def get_has_bound_device(self, obj):
@@ -87,6 +90,9 @@ class UserAdminSerializer(serializers.ModelSerializer):
             return False
 
     def get_has_passkey(self, obj):
+        annotated = getattr(obj, "_has_passkey", None)
+        if annotated is not None:
+            return bool(annotated)
         if hasattr(obj, '_prefetched_objects_cache') and 'webauthn_credentials' in obj._prefetched_objects_cache:
             return len(obj.webauthn_credentials.all()) > 0
         return obj.webauthn_credentials.exists()
@@ -148,8 +154,15 @@ class UserAdminSerializer(serializers.ModelSerializer):
 
         # Only validate email domain if the email field is actually being changed
         # (skip during updates where email is unchanged to avoid false rejections)
-        email_is_changing = "email" in attrs
-        email = attrs.get("email") if email_is_changing else None
+        incoming_email = attrs.get("email")
+        email_is_changing = (
+            "email" in attrs
+            and (
+                self.instance is None
+                or (incoming_email or "").strip().lower() != (self.instance.email or "").strip().lower()
+            )
+        )
+        email = incoming_email if email_is_changing else None
 
         if role == "student" and email_is_changing and email:
             if not institution:

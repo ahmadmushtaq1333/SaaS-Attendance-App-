@@ -101,14 +101,21 @@ API.interceptors.response.use(
 
     // Slow-3G / Railway wake-up resilience: safely retry idempotent GET requests once
     // on transient network drops, timeouts, or 502/503/504 gateway wake-up responses.
-    const isCanceled = error.code === "ERR_CANCELED" || error.name === "CanceledError" || error.name === "AbortError";
+    const isCanceled =
+      error.code === "ERR_CANCELED" ||
+      error.name === "CanceledError" ||
+      error.name === "AbortError" ||
+      Boolean(originalRequest.signal?.aborted);
     const isTransientNetworkError =
       !isCanceled &&
       (!error.response || error.code === "ECONNABORTED" || status === 502 || status === 503 || status === 504);
 
     if (method === "get" && isTransientNetworkError && !originalRequest._netRetry) {
       originalRequest._netRetry = true;
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (originalRequest.signal?.aborted) {
+        return Promise.reject(error);
+      }
       return API(originalRequest);
     }
 

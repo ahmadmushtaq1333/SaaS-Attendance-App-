@@ -119,11 +119,13 @@ class CourseReportView(APIView):
             return Response({"error": msg}, status=status.HTTP_404_NOT_FOUND)
 
         date_from, date_to = _parse_date_bounds(request)
+        raw_scope = (request.query_params.get("scope") or "active").strip().lower()
+        scope = raw_scope if raw_scope in ("active", "archived", "all") else "active"
 
         course_epoch = get_epoch(f"course:{course.id}")
         raw_from = request.query_params.get("date_from") or ""
         raw_to = request.query_params.get("date_to") or ""
-        cache_key = f"view:course_report:c{course.id}:f{raw_from}:t{raw_to}:e{course_epoch}"
+        cache_key = f"view:course_report:c{course.id}:s{scope}:f{raw_from}:t{raw_to}:e{course_epoch}"
         etag = build_weak_etag(cache_key)
         if request_matches_etag(request, etag):
             return build_not_modified_response(etag)
@@ -133,8 +135,10 @@ class CourseReportView(APIView):
             return attach_etag_headers(Response(cached_payload), etag)
 
         sessions, enrollments, attendance_set, session_present_counts, total_sessions = compute_course_student_metrics(
-            course, date_from=date_from, date_to=date_to
+            course, date_from=date_from, date_to=date_to, enrollment_scope=scope
         )
+        active_count = Enrollment.objects.filter(course=course, is_active=True).count()
+        archived_count = Enrollment.objects.filter(course=course, is_active=False).count()
 
         # Preserve true chronological course session numbering even when date_from filters earlier classes
         prior_sessions_offset = (
@@ -240,6 +244,10 @@ class CourseReportView(APIView):
             "semester_name": course.section.semester.number if course.section and course.section.semester else None,
             "section_name": course.section.name if course.section else None,
             "instructor_names": instructor_names,
+            "scope": scope,
+            "is_archived_view": scope == "archived",
+            "active_count": active_count,
+            "archived_count": archived_count,
             "threshold": ATTENDANCE_THRESHOLD,
             "total_sessions": total_sessions,
             "cleared_count": cleared_count,
@@ -479,6 +487,7 @@ class StudentCourseProfileView(APIView):
         return Response({
             "course_id": course.id,
             "course_name": course.name,
+            "is_archived_enrollment": not enrollment.is_active,
             "threshold": ATTENDANCE_THRESHOLD,
             "student": {
                 "id": student.id,
@@ -717,7 +726,7 @@ class NotifyStudentView(APIView):
         sessions = AttendanceSession.objects.filter(course=course)
         total_sessions = sessions.count()
         enrollment = Enrollment.objects.select_related("attendance_clearance").filter(
-            student=student, course=course
+            student=student, course=course, is_active=True
         ).first()
         if not enrollment:
             return Response({"error": "Student is not enrolled in this course."}, status=status.HTTP_404_NOT_FOUND)
@@ -942,7 +951,7 @@ class StudentAttendanceReportView(APIView):
 
         student = request.user
         enrollments = list(
-            Enrollment.objects.filter(student=student).select_related(
+            Enrollment.objects.filter(student=student, is_active=True).select_related(
                 "course", "course__institution", "attendance_clearance", "attendance_clearance__cleared_by"
             )
         )
@@ -1021,7 +1030,7 @@ class StudentCourseDetailView(APIView):
             enrollment = Enrollment.objects.select_related(
                 "course", "course__institution", "attendance_clearance", "attendance_clearance__cleared_by"
             ).get(
-                student=student, course_id=pk
+                student=student, course_id=pk, is_active=True
             )
         except Enrollment.DoesNotExist:
             return Response(
@@ -1158,6 +1167,7 @@ class AdminBatchReportView(APIView):
         date_from, date_to = _parse_date_bounds(request)
         raw_from = request.query_params.get("date_from") or ""
         raw_to = request.query_params.get("date_to") or ""
+        include_archived = str(request.query_params.get("include_archived", "")).lower() in ("1", "true", "yes")
 
         courses = (
             list(
@@ -1176,7 +1186,7 @@ class AdminBatchReportView(APIView):
         epochs = get_epochs_many(epoch_namespaces)
         epoch_sig = "_".join(f"{ns}:{epochs[ns]}" for ns in epoch_namespaces)
         scope_key = f"sec{selected_section.id}" if selected_section else f"sem{selected_semester.id}"
-        cache_key = f"view:admin_batch:{scope_key}:f{raw_from}:t{raw_to}:{epoch_sig}"
+        cache_key = f"view:admin_batch:{scope_key}:arch{int(include_archived)}:f{raw_from}:t{raw_to}:{epoch_sig}"
         etag = build_weak_etag(cache_key)
         if request_matches_etag(request, etag):
             return build_not_modified_response(etag)
@@ -1198,7 +1208,15 @@ class AdminBatchReportView(APIView):
 
         # Batch fetch sessions, enrollments, clearances & records across all subjects (<= 3 queries)
         metrics_by_course = compute_multi_course_metrics(
-            course_ids, date_from=date_from, date_to=date_to
+            course_ids,
+            date_from=date_from,
+            date_to=date_to,
+            include_archived=include_archived,
+        )
+        archived_enrollments_count = (
+            Enrollment.objects.filter(course_id__in=course_ids, is_active=False).count()
+            if course_ids
+            else 0
         )
 
         # Preserve true chronological course session numbering even when date_from filters earlier classes
@@ -1213,6 +1231,7 @@ class AdminBatchReportView(APIView):
 
         subjects_payload = []
         student_subjects_map = {}  # student_id -> {str(course_id): {...}}
+        student_archived_section_name = {}  # student_id -> section name from course in this batch
 
         for course in courses:
             sessions, enrollments, attendance_set, session_present_counts, total_sessions = metrics_by_course.get(
@@ -1249,6 +1268,8 @@ class AdminBatchReportView(APIView):
                 st = enr.student
                 if st.id not in student_map:
                     student_map[st.id] = st
+                if st.section_id not in section_name_map and course.section:
+                    student_archived_section_name.setdefault(st.id, course.section.name)
 
                 student_sessions = {}
                 attended_count = 0
@@ -1393,7 +1414,11 @@ class AdminBatchReportView(APIView):
                 "email": st.email,
                 "full_name": st.full_name,
                 "registration_number": reg_no,
-                "section_name": section_name_map.get(st.section_id) or (selected_section.name if selected_section else ""),
+                "section_name": (
+                    section_name_map.get(st.section_id)
+                    or student_archived_section_name.get(st.id)
+                    or (selected_section.name if selected_section else "")
+                ),
                 "subjects": subjects_dict,
                 "enrolled_subjects_count": enrolled_subjects_count,
                 "overall_attended": overall_attended,
@@ -1421,6 +1446,8 @@ class AdminBatchReportView(APIView):
             "section_id": selected_section.id if selected_section else None,
             "section_name": selected_section.name if selected_section else "All Sections",
             "scope_mode": scope_mode,
+            "include_archived": include_archived,
+            "archived_enrollments_count": archived_enrollments_count,
             "date_from": raw_from or None,
             "date_to": raw_to or None,
             "threshold": ATTENDANCE_THRESHOLD,

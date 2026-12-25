@@ -24,6 +24,8 @@ class AdminAuditLog(models.Model):
         ("attendance_override", "Attendance Override"),
         ("attendance_cleared", "Attendance Cleared to 75%"),
         ("attendance_clearance_revoked", "Attendance Clearance Revoked"),
+        ("batch_promoted", "Batch Semester Promoted"),
+        ("batch_promotion_rolled_back", "Batch Promotion Rolled Back"),
     )
 
     actor = models.ForeignKey(

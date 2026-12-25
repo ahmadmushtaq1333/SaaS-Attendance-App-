@@ -155,7 +155,7 @@ class AttendanceSessionListSerializer(serializers.ModelSerializer):
         enrolled_map = self.context.get("enrolled_count_map")
         if enrolled_map is not None:
             return enrolled_map.get(obj.course_id, 0)
-        return obj.course.enrollments.count()
+        return obj.course.enrollments.filter(is_active=True).count()
 
 class AttendanceRecordSerializer(serializers.ModelSerializer):
     class Meta:

@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import jsQR from "jsqr";
 import API from "../services/api";
 import { saveScanOffline, getPendingScansCount, syncOfflineScans } from "../services/offline";
@@ -8,7 +9,7 @@ import { calculateSafetyMetrics } from "../utils/attendanceCalculator";
 import {
   Camera, RefreshCw, Wifi, WifiOff, CheckCircle, AlertCircle, Info, ScanLine,
   ArrowLeft, ChevronRight, TrendingDown, Clock, Calendar, CheckCircle2,
-  XCircle, BookOpen, Shield
+  XCircle, BookOpen, Shield, GraduationCap, Home, LogOut, X
 } from "lucide-react";
 
 import ProgressRing from "../components/ProgressRing";
@@ -16,7 +17,7 @@ import DashboardActionCard from "../components/DashboardActionCard";
 import SafetyBadge from "../components/student/SafetyBadge";
 import AttendanceSafetyCalculator from "../components/student/AttendanceSafetyCalculator";
 import AttendanceHeatmap from "../components/student/AttendanceHeatmap";
-import { FadeSwitch } from "../components/ui/AnimatedPresence";
+import AnimatedPresence, { FadeSwitch } from "../components/ui/AnimatedPresence";
 
 const ZOOM_LEVELS = [1, 2, 3];
 const CAMERA_GRANTED_KEY = "quorum_camera_granted";
@@ -42,8 +43,12 @@ function writeCameraGrantedPref(granted) {
 export default function StudentDashboard({
   user,
   initialView,
+  initialCourseId = null,
+  initialCourseName = "",
   initialStatusMsg = null,
   onConsumeLaunchState,
+  onLogout,
+  onPromotionNoticeDismissed,
 }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -82,6 +87,13 @@ export default function StudentDashboard({
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [courseDetail, setCourseDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  // Unmistakable QR Scan Confirmation Popup Modal (only for server-verified success / already_recorded)
+  const [scanConfirmModal, setScanConfirmModal] = useState(null);
+  // One-time Student Batch Promotion / Graduation welcome banner
+  const [dismissingNotice, setDismissingNotice] = useState(false);
+  const [noticeDismissedLocally, setNoticeDismissedLocally] = useState(false);
+  const activeNotice = !noticeDismissedLocally ? user?.pending_promotion_notice || null : null;
 
   const activeViewRef = useRef(activeView);
   const coursesRef = useRef(courses);
@@ -187,17 +199,84 @@ export default function StudentDashboard({
     }
   }, [navigateToView]);
 
+  const fetchAttendanceSummary = useCallback(async () => {
+    setCoursesLoading(true);
+    try {
+      const res = await API.get("/reports/student/");
+      const list = res.data.courses || [];
+      setCourses(list);
+      return list;
+    } catch {
+      console.error("Failed to fetch attendance summary");
+      return [];
+    } finally {
+      setCoursesLoading(false);
+    }
+  }, []);
+
+  const fetchCourseDetail = useCallback(async (courseId) => {
+    setDetailLoading(true);
+    try {
+      const res = await API.get(`/reports/student/course/${courseId}/`);
+      setCourseDetail(res.data);
+    } catch {
+      console.error("Failed to fetch course detail");
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  const openCourseById = useCallback(
+    async (courseId, fallbackCourseName = "") => {
+      if (!courseId) {
+        navigateToView("grid", { replace: true });
+        return;
+      }
+      let target = coursesRef.current.find((c) => Number(c.course_id) === Number(courseId));
+      if (!target) {
+        const freshList = await fetchAttendanceSummary();
+        target = freshList.find((c) => Number(c.course_id) === Number(courseId));
+      }
+      const resolvedCourse = target || {
+        course_id: Number(courseId),
+        course_name: fallbackCourseName || "Course",
+        total_sessions: 0,
+        attended_count: 0,
+        attendance_percentage: 0,
+      };
+      navigateToView("detail", { course: resolvedCourse });
+      fetchCourseDetail(resolvedCourse.course_id);
+    },
+    [navigateToView, fetchAttendanceSummary, fetchCourseDetail]
+  );
+
+  const handleDismissPromotionNotice = async () => {
+    if (!activeNotice || dismissingNotice) return;
+    setDismissingNotice(true);
+    try {
+      await API.post("/auth/promotion-notice/dismiss/", { notice_id: activeNotice.id });
+    } catch {
+      // Still dismiss locally so user isn't stuck
+    } finally {
+      setNoticeDismissedLocally(true);
+      setDismissingNotice(false);
+      onPromotionNoticeDismissed?.();
+    }
+  };
+
   useEffect(() => {
-    if (initialView) {
+    if (initialView === "detail" && initialCourseId) {
+      openCourseById(initialCourseId, initialCourseName);
+    } else if (initialView) {
       navigateToView(initialView, { replace: true });
     }
     if (initialStatusMsg) {
       setStatusMsg(initialStatusMsg);
     }
-    if (initialView || initialStatusMsg) {
+    if (initialView || initialCourseId || initialStatusMsg) {
       onConsumeLaunchState?.();
     }
-  }, [initialView, initialStatusMsg, onConsumeLaunchState, navigateToView]);
+  }, [initialView, initialCourseId, initialCourseName, initialStatusMsg, onConsumeLaunchState, navigateToView, openCourseById]);
 
   useEffect(() => {
     zoomRef.current = zoom;
@@ -205,15 +284,6 @@ export default function StudentDashboard({
 
   const fallbackName = user.email?.split("@")[0]?.split(".")[0];
   const displayName = user.full_name || (fallbackName ? fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1) : "Student");
-
-  const fetchAttendanceSummary = async () => {
-    setCoursesLoading(true);
-    try {
-      const res = await API.get("/reports/student/");
-      setCourses(res.data.courses || []);
-    } catch { console.error("Failed to fetch attendance summary"); }
-    finally { setCoursesLoading(false); }
-  };
 
   const triggerSync = async () => {
     const count = await getPendingScansCount();
@@ -238,16 +308,7 @@ export default function StudentDashboard({
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
-  }, []);
-
-  const fetchCourseDetail = async (courseId) => {
-    setDetailLoading(true);
-    try {
-      const res = await API.get(`/reports/student/course/${courseId}/`);
-      setCourseDetail(res.data);
-    } catch { console.error("Failed to fetch course detail"); }
-    finally { setDetailLoading(false); }
-  };
+  }, [fetchAttendanceSummary]);
 
 
   const applyZoom = useCallback(async (nextZoom) => {
@@ -563,14 +624,17 @@ export default function StudentDashboard({
           }
         }
 
-        const courseLabel = res.data?.course_name ? ` (${res.data.course_name})` : "";
-        if (res.data?.already_recorded) {
-          setStatusMsg({ text: `You're already marked present${courseLabel} ✓`, type: "success" });
-        } else {
-          setStatusMsg({ text: `Attendance marked successfully${courseLabel}! ✓`, type: "success" });
-        }
+        const nowText = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        setStatusMsg({ text: "", type: "" });
         stopScanning();
         fetchAttendanceSummary();
+        setScanConfirmModal({
+          courseId: res.data?.course_id || null,
+          courseName: res.data?.course_name || "",
+          sessionTopic: res.data?.session_topic || "",
+          alreadyRecorded: Boolean(res.data?.already_recorded),
+          timestamp: nowText,
+        });
       } catch (err) {
         const isCanceled =
           err.code === "ERR_CANCELED" ||
@@ -655,6 +719,374 @@ export default function StudentDashboard({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+
+      {/* ── Unmistakable QR Scan Confirmation Popup Modal ── */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatedPresence
+            show={Boolean(scanConfirmModal)}
+            duration={190}
+            enterClass="ui-backdrop-in"
+            exitClass="ui-backdrop-out"
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 1300,
+              background: "rgba(6, 11, 24, 0.72)",
+              backdropFilter: "blur(8px)",
+              WebkitBackdropFilter: "blur(8px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom))",
+              boxSizing: "border-box",
+            }}
+          >
+            {scanConfirmModal && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="scan-confirm-title"
+                className="glass-a ui-modal-in"
+                style={{
+                  width: "100%",
+                  maxWidth: 380,
+                  margin: "0 auto",
+                  padding: "26px 20px 20px",
+                  borderRadius: 22,
+                  textAlign: "center",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 16,
+                  boxSizing: "border-box",
+                  border: "1px solid var(--tier-safe-border)",
+                  boxShadow: "0 24px 64px rgba(0, 0, 0, 0.46)",
+                }}
+              >
+                <div
+                  style={{
+                    width: 60,
+                    height: 60,
+                    borderRadius: "50%",
+                    background: "var(--emerald-dim)",
+                    border: "1px solid var(--tier-safe-border)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <CheckCircle2 size={30} color="var(--emerald)" />
+                </div>
+
+                <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                  <h2
+                    id="scan-confirm-title"
+                    style={{
+                      margin: 0,
+                      fontSize: 20,
+                      fontWeight: 800,
+                      lineHeight: 1.2,
+                      letterSpacing: "-0.02em",
+                      color: "var(--text-primary)",
+                      textWrap: "balance",
+                    }}
+                  >
+                    {scanConfirmModal.alreadyRecorded
+                      ? "Already Marked Present"
+                      : "Attendance Marked"}
+                  </h2>
+
+                  {scanConfirmModal.courseName && (
+                    <div
+                      style={{
+                        width: "100%",
+                        padding: "9px 12px",
+                        borderRadius: 12,
+                        background: "var(--emerald-dim)",
+                        border: "1px solid var(--tier-safe-border)",
+                        boxSizing: "border-box",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 700,
+                          lineHeight: 1.32,
+                          color: "var(--emerald)",
+                          textWrap: "balance",
+                        }}
+                      >
+                        {scanConfirmModal.courseName}
+                      </div>
+                      {scanConfirmModal.sessionTopic && (
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: "var(--text-secondary)",
+                            marginTop: 2,
+                            textWrap: "balance",
+                          }}
+                        >
+                          {scanConfirmModal.sessionTopic}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      fontSize: 12.5,
+                      color: "var(--text-muted)",
+                      marginTop: 2,
+                    }}
+                  >
+                    <span>
+                      {scanConfirmModal.alreadyRecorded
+                        ? "Already recorded for this session"
+                        : "Verified & saved"}
+                    </span>
+                    {scanConfirmModal.timestamp && (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        · <Clock size={12} /> {scanConfirmModal.timestamp}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
+                  {scanConfirmModal.courseId && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => {
+                        const { courseId, courseName } = scanConfirmModal;
+                        setScanConfirmModal(null);
+                        openCourseById(courseId, courseName);
+                      }}
+                      style={{
+                        width: "100%",
+                        minHeight: 46,
+                        padding: "11px 16px",
+                        borderRadius: 12,
+                        fontSize: 14,
+                        fontWeight: 600,
+                        justifyContent: "center",
+                        boxSizing: "border-box",
+                      }}
+                    >
+                      <BookOpen size={16} /> Confirm — Open Course
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className={scanConfirmModal.courseId ? "btn-secondary" : "btn-primary"}
+                    onClick={() => {
+                      setScanConfirmModal(null);
+                      navigateToView("grid", { replace: true });
+                    }}
+                    style={{
+                      width: "100%",
+                      minHeight: 44,
+                      padding: "11px 16px",
+                      borderRadius: 12,
+                      fontSize: 14,
+                      fontWeight: 600,
+                      justifyContent: "center",
+                      boxSizing: "border-box",
+                    }}
+                  >
+                    <Home size={16} /> Main Dashboard
+                  </button>
+
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScanConfirmModal(null);
+                        onLogout();
+                      }}
+                      style={{
+                        width: "100%",
+                        minHeight: 42,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 7,
+                        padding: "10px 16px",
+                        borderRadius: 12,
+                        background: "transparent",
+                        border: "1px solid var(--glass-border)",
+                        color: "var(--text-muted)",
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                        boxSizing: "border-box",
+                      }}
+                    >
+                      <LogOut size={15} /> Logout
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </AnimatedPresence>,
+          document.body
+        )}
+
+      {/* ── One-Time Congratulatory Promotion / Graduation Popout Modal ── */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatedPresence
+            show={Boolean(activeNotice && !scanConfirmModal)}
+            duration={190}
+            enterClass="ui-backdrop-in"
+            exitClass="ui-backdrop-out"
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 1290,
+              background: "rgba(6, 11, 24, 0.72)",
+              backdropFilter: "blur(8px)",
+              WebkitBackdropFilter: "blur(8px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom))",
+              boxSizing: "border-box",
+            }}
+          >
+            {activeNotice && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="promotion-notice-title"
+                className="glass-a ui-modal-in"
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  maxWidth: 380,
+                  margin: "0 auto",
+                  padding: "30px 22px 22px",
+                  borderRadius: 22,
+                  textAlign: "center",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 14,
+                  boxSizing: "border-box",
+                  border: "1px solid var(--tier-safe-border)",
+                  boxShadow: "0 24px 64px rgba(0, 0, 0, 0.46)",
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label="Dismiss congratulations"
+                  disabled={dismissingNotice}
+                  onClick={handleDismissPromotionNotice}
+                  style={{
+                    position: "absolute",
+                    top: 12,
+                    right: 12,
+                    width: 32,
+                    height: 32,
+                    borderRadius: 99,
+                    border: "1px solid var(--glass-border)",
+                    background: "rgba(255, 255, 255, 0.05)",
+                    color: "var(--text-muted)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <X size={15} />
+                </button>
+
+                <div
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: "50%",
+                    background: "var(--emerald-dim)",
+                    border: "1px solid var(--tier-safe-border)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "var(--emerald)",
+                    flexShrink: 0,
+                  }}
+                >
+                  <GraduationCap size={32} />
+                </div>
+
+                <div style={{ width: "100%" }}>
+                  <h2
+                    id="promotion-notice-title"
+                    style={{
+                      margin: 0,
+                      fontSize: 21,
+                      fontWeight: 800,
+                      lineHeight: 1.24,
+                      letterSpacing: "-0.02em",
+                      color: "var(--text-primary)",
+                      textWrap: "balance",
+                    }}
+                  >
+                    {activeNotice.title}
+                  </h2>
+                  <p
+                    style={{
+                      margin: "10px 0 0",
+                      fontSize: 14,
+                      color: "var(--text-secondary)",
+                      lineHeight: 1.5,
+                      textWrap: "balance",
+                    }}
+                  >
+                    {activeNotice.message}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={dismissingNotice}
+                  onClick={handleDismissPromotionNotice}
+                  style={{
+                    width: "100%",
+                    minHeight: 46,
+                    padding: "11px 16px",
+                    borderRadius: 12,
+                    fontSize: 14.5,
+                    fontWeight: 700,
+                    justifyContent: "center",
+                    marginTop: 4,
+                    boxSizing: "border-box",
+                  }}
+                >
+                  {dismissingNotice ? "Saving…" : "Got it"}
+                </button>
+              </div>
+            )}
+          </AnimatedPresence>,
+          document.body
+        )}
 
       {/* ── Interactive Welcome Hero ── */}
       <div className="glass-a panel-pad" style={{ position: "relative", overflow: "hidden" }}>

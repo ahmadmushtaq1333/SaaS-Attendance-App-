@@ -185,7 +185,6 @@ export default function UserInspectorPane({
     setActionLoading(true);
     try {
       const payload = {
-        email: editEmail.trim(),
         full_name: editFullName.trim() || null,
         role: editRole,
         registration_number: editRegNum.trim() || null,
@@ -195,6 +194,9 @@ export default function UserInspectorPane({
         is_active: editIsActive,
         is_email_verified: editIsEmailVerified,
       };
+      if (editEmail.trim().toLowerCase() !== (user.email || "").trim().toLowerCase()) {
+        payload.email = editEmail.trim();
+      }
       if (newPassword.trim()) payload.password = newPassword.trim();
 
       await API.patch(`/admin/users/${user.id}/`, payload);

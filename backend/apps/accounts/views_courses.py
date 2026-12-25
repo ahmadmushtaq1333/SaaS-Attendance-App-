@@ -20,7 +20,7 @@ class UserCoursesView(APIView):
             courses_qs = Course.objects.filter(id__in=assigned_ids)
         elif user.role == "student":
             enrolled_ids = list(
-                Enrollment.objects.filter(student=user).values_list("course_id", flat=True)
+                Enrollment.objects.filter(student=user, is_active=True).values_list("course_id", flat=True)
             )
             courses_qs = Course.objects.filter(id__in=enrolled_ids)
         elif user.is_staff or user.role == "admin":
@@ -50,7 +50,7 @@ class UserCoursesView(APIView):
 
         # Enrolled student counts in 1 flat aggregate query (avoids 5-table GROUP BY + DISTINCT)
         enrolled_count_map = dict(
-            Enrollment.objects.filter(course_id__in=course_ids)
+            Enrollment.objects.filter(course_id__in=course_ids, is_active=True)
             .values("course_id")
             .annotate(cnt=Count("student_id", distinct=True))
             .values_list("course_id", "cnt")

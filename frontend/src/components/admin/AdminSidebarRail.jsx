@@ -7,6 +7,7 @@ import {
   BookOpen,
   Clock,
   BarChart3,
+  GraduationCap,
   Settings,
   PanelLeftClose,
   ChevronRight,
@@ -144,6 +145,7 @@ export default function AdminSidebarRail({
     { id: "institutions", label: "Institutions", Icon: Building2, count: counts.institutions },
     { id: "users", label: "Users", Icon: Users, count: counts.total_users },
     { id: "courses", label: "Courses", Icon: BookOpen, count: counts.courses },
+    { id: "promotions", label: "Promotions", Icon: GraduationCap },
     { id: "sessions", label: "Live Sessions", Icon: Clock, count: counts.active_sessions },
     { id: "reports", label: "Reports", Icon: BarChart3 },
   ];

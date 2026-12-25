@@ -50,9 +50,29 @@ class Enrollment(models.Model):
     )
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name="enrollments")
     enrolled_at = models.DateTimeField(auto_now_add=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    archived_by_promotion = models.ForeignKey(
+        "institutions.BatchPromotion",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="archived_enrollments",
+    )
+    created_by_promotion = models.ForeignKey(
+        "institutions.BatchPromotion",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_enrollments",
+    )
 
     class Meta:
         unique_together = ("student", "course")
+        indexes = [
+            models.Index(fields=["course", "is_active"]),
+            models.Index(fields=["student", "is_active"]),
+        ]
 
     def __str__(self):
         return f"{self.student.email} in {self.course.name}"

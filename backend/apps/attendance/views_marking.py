@@ -39,7 +39,7 @@ def _get_cached_enrolled_count(course_id: int) -> int:
     cached = safe_cache_get(key)
     if isinstance(cached, int):
         return cached
-    count = Enrollment.objects.filter(course_id=course_id).count()
+    count = Enrollment.objects.filter(course_id=course_id, is_active=True).count()
     safe_cache_set(key, count, timeout=ENROLLED_COUNT_TTL_SECONDS)
     return count
 
@@ -133,7 +133,7 @@ class MarkAttendanceView(APIView):
         # Enrollment check (only fetch needed columns to minimize scan stampede load)
         try:
             enrollment = Enrollment.objects.only("id", "course_id", "student_id").get(
-                student=request.user, course_id=course_id
+                student=request.user, course_id=course_id, is_active=True
             )
         except Enrollment.DoesNotExist:
             return Response({"error": "You are not enrolled in this course."}, status=status.HTTP_400_BAD_REQUEST)
@@ -143,6 +143,7 @@ class MarkAttendanceView(APIView):
             return Response(
                 {
                     "already_recorded": True,
+                    "course_id": course_id,
                     "course_name": course_name,
                     "session_topic": session_topic,
                     "message": "You have already marked attendance for this session. Duplicate scans are not allowed.",
@@ -165,6 +166,7 @@ class MarkAttendanceView(APIView):
             return Response(
                 {
                     "already_recorded": True,
+                    "course_id": course_id,
                     "course_name": course_name,
                     "session_topic": session_topic,
                     "message": "You have already marked attendance for this session. Duplicate scans are not allowed.",
@@ -186,6 +188,7 @@ class MarkAttendanceView(APIView):
 
         serializer = AttendanceRecordSerializer(record)
         payload = dict(serializer.data)
+        payload["course_id"] = course_id
         payload["course_name"] = course_name
         payload["session_topic"] = session_topic
         return Response(payload, status=status.HTTP_201_CREATED)
@@ -253,7 +256,7 @@ class SyncAttendanceView(APIView):
         enrollments_by_course = {
             e.course_id: e
             for e in Enrollment.objects.only("id", "course_id", "student_id").filter(
-                student=request.user, course_id__in=matched_course_ids
+                student=request.user, course_id__in=matched_course_ids, is_active=True
             )
         }
         enrollment_ids = [e.id for e in enrollments_by_course.values()]

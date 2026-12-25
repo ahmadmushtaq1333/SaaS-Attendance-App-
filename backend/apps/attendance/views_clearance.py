@@ -127,7 +127,7 @@ class AttendanceClearanceGrantView(views.APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        enrollments_qs = Enrollment.objects.filter(course=course).select_related(
+        enrollments_qs = Enrollment.objects.filter(course=course, is_active=True).select_related(
             "student", "attendance_clearance"
         )
         if target_ids is not None:

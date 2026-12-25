@@ -21,10 +21,11 @@ from shared.attendance_utils import (
 COOLDOWN_HOURS = 24
 
 
-def compute_course_student_metrics(course, date_from=None, date_to=None):
+def compute_course_student_metrics(course, date_from=None, date_to=None, enrollment_scope="active"):
     """
     Computes session list, per-student attendance matrix, and tier classification
     for a course in O(N) DB queries. Excludes soft-deleted sessions automatically.
+    `enrollment_scope`: "active" (default), "archived", or "all".
     """
     sessions_qs = AttendanceSession.objects.filter(course=course).order_by("start_time", "id")
     if date_from is not None:
@@ -35,15 +36,27 @@ def compute_course_student_metrics(course, date_from=None, date_to=None):
     sessions = list(sessions_qs.only("id", "start_time", "course_id", "is_replicated", "topic"))
     total_sessions = len(sessions)
 
+    enrollments_qs = Enrollment.objects.filter(course=course)
+    if enrollment_scope == "active":
+        enrollments_qs = enrollments_qs.filter(is_active=True)
+    elif enrollment_scope == "archived":
+        enrollments_qs = enrollments_qs.filter(is_active=False)
+
     enrollments = list(
-        Enrollment.objects.filter(course=course)
+        enrollments_qs
         .select_related("student", "attendance_clearance", "attendance_clearance__cleared_by")
         .order_by("student__email")
     )
     session_ids = [s.id for s in sessions]
-    records = AttendanceRecord.objects.filter(
-        session_id__in=session_ids
-    ).values_list("enrollment_id", "session_id")
+    enrollment_ids = [e.id for e in enrollments]
+    records = (
+        AttendanceRecord.objects.filter(
+            session_id__in=session_ids,
+            enrollment_id__in=enrollment_ids,
+        ).values_list("enrollment_id", "session_id")
+        if session_ids and enrollment_ids
+        else []
+    )
     attendance_set = set(records)
 
     # Tally present counts per session as well
@@ -54,7 +67,7 @@ def compute_course_student_metrics(course, date_from=None, date_to=None):
     return sessions, enrollments, attendance_set, session_present_counts, total_sessions
 
 
-def compute_multi_course_metrics(course_ids, date_from=None, date_to=None):
+def compute_multi_course_metrics(course_ids, date_from=None, date_to=None, include_archived=False):
     """
     Batched O(1)-query version of compute_course_student_metrics across multiple courses.
     Returns {course_id: (sessions, enrollments, attendance_set, session_present_counts, total_sessions)}
@@ -80,23 +93,30 @@ def compute_multi_course_metrics(course_ids, date_from=None, date_to=None):
         all_session_ids.append(s.id)
 
     enrollments_by_course = {cid: [] for cid in course_ids}
+    enrollments_qs = Enrollment.objects.filter(course_id__in=course_ids)
+    if not include_archived:
+        enrollments_qs = enrollments_qs.filter(is_active=True)
+
+    all_enrollment_ids = []
     for enr in (
-        Enrollment.objects.filter(course_id__in=course_ids)
+        enrollments_qs
         .select_related("student", "attendance_clearance", "attendance_clearance__cleared_by")
         .order_by("course_id", "student__email")
     ):
         enrollments_by_course.setdefault(enr.course_id, []).append(enr)
+        all_enrollment_ids.append(enr.id)
 
     attendance_by_course = {cid: set() for cid in course_ids}
     present_counts_by_course = {cid: {} for cid in course_ids}
-    if all_session_ids:
+    if all_session_ids and all_enrollment_ids:
         session_to_course = {
             s.id: cid
             for cid, s_list in sessions_by_course.items()
             for s in s_list
         }
         for enr_id, sess_id in AttendanceRecord.objects.filter(
-            session_id__in=all_session_ids
+            session_id__in=all_session_ids,
+            enrollment_id__in=all_enrollment_ids,
         ).values_list("enrollment_id", "session_id"):
             cid = session_to_course.get(sess_id)
             if cid is not None:
@@ -244,7 +264,9 @@ def notify_student_attendance(course, student, custom_note="", instructor_name=N
         return None
 
     try:
-        enrollment = Enrollment.objects.select_related("attendance_clearance").get(student=student, course=course)
+        enrollment = Enrollment.objects.select_related("attendance_clearance").get(
+            student=student, course=course, is_active=True
+        )
     except Enrollment.DoesNotExist:
         return None
 

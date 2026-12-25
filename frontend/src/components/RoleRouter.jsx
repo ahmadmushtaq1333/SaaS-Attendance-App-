@@ -25,6 +25,8 @@ export default function RoleRouter({
   pendingNativeScan = null,
   onClearNativeScan,
   onOpenScannerAfterNative,
+  onOpenCourseAfterNative,
+  onDismissPromotionNotice,
   studentLaunchState = null,
   onConsumeStudentLaunch,
 }) {
@@ -37,6 +39,8 @@ export default function RoleRouter({
           fromLogin={Boolean(pendingNativeScan.fromLogin)}
           onDone={onClearNativeScan}
           onOpenScanner={onOpenScannerAfterNative}
+          onOpenCourse={onOpenCourseAfterNative}
+          onLogout={onLogout}
         />
       </Suspense>
     );
@@ -81,8 +85,12 @@ export default function RoleRouter({
       <Scanner
         user={user}
         initialView={studentLaunchState?.view || undefined}
+        initialCourseId={studentLaunchState?.courseId || null}
+        initialCourseName={studentLaunchState?.courseName || ""}
         initialStatusMsg={studentLaunchState?.statusMsg || null}
         onConsumeLaunchState={onConsumeStudentLaunch}
+        onLogout={onLogout}
+        onPromotionNoticeDismissed={onDismissPromotionNotice}
       />
     );
   }

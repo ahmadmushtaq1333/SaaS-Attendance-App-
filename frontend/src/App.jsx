@@ -87,6 +87,18 @@ function AppShell() {
       statusMsg: { text: promptText, type: "info" },
     });
   }, []);
+  const openCourseAfterNative = useCallback((courseId, courseName = "") => {
+    setPendingNativeScan(null);
+    setCurrentView("dashboard");
+    setStudentLaunchState({
+      view: courseId ? "detail" : "grid",
+      courseId: courseId || null,
+      courseName: courseName || "",
+    });
+  }, []);
+  const handleDismissPromotionNotice = useCallback(() => {
+    setUser((prev) => (prev ? { ...prev, pending_promotion_notice: null } : prev));
+  }, []);
 
   // Teacher Console URL routing + live navbar badges (expiryTime avoids 1s App re-renders)
   const teacherRoute = useTeacherRoute();
@@ -499,6 +511,8 @@ function AppShell() {
               pendingNativeScan={pendingNativeScan}
               onClearNativeScan={clearNativeScan}
               onOpenScannerAfterNative={openScannerAfterNative}
+              onOpenCourseAfterNative={openCourseAfterNative}
+              onDismissPromotionNotice={handleDismissPromotionNotice}
               studentLaunchState={studentLaunchState}
               onConsumeStudentLaunch={consumeStudentLaunch}
             />
@@ -524,6 +538,8 @@ function AppShell() {
               pendingNativeScan={pendingNativeScan}
               onClearNativeScan={clearNativeScan}
               onOpenScannerAfterNative={openScannerAfterNative}
+              onOpenCourseAfterNative={openCourseAfterNative}
+              onDismissPromotionNotice={handleDismissPromotionNotice}
               studentLaunchState={studentLaunchState}
               onConsumeStudentLaunch={consumeStudentLaunch}
             />

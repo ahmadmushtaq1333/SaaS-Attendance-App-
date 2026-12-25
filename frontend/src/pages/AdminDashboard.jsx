@@ -6,6 +6,7 @@ import AdminOverviewPanel from "../components/admin/AdminOverviewPanel";
 import InstitutionsPanel from "../components/admin/InstitutionsPanel";
 import UsersPanel from "../components/admin/UsersPanel";
 import CoursesPanel from "../components/admin/CoursesPanel";
+import BatchPromotionPanel from "../components/admin/BatchPromotionPanel";
 import SessionsPanel from "../components/admin/SessionsPanel";
 import AdminReportsPanel from "../components/admin/AdminReportsPanel";
 import NotificationsPopover from "../components/NotificationsPopover";
@@ -35,6 +36,12 @@ const TAB_META = {
     title: "Courses & Assignments",
     searchPlaceholder: "Search courses…",
     ctaLabel: "Create Course",
+  },
+  promotions: {
+    breadcrumb: "Overview / Batch Promotions",
+    title: "Batch Semester Promotions",
+    searchPlaceholder: "Search promotions…",
+    ctaLabel: null,
   },
   sessions: {
     breadcrumb: "Overview / Live Sessions",
@@ -68,6 +75,7 @@ export default function AdminDashboard({
   const [usersIntent, setUsersIntent] = useState(null);
   const [coursesIntent, setCoursesIntent] = useState(null);
   const [instIntent, setInstIntent] = useState(null);
+  const [promotionsIntent, setPromotionsIntent] = useState(null);
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
 
   const fetchStats = useCallback(async () => {
@@ -108,6 +116,9 @@ export default function AdminDashboard({
     }
     if (tab === "institutions" && options.openCreate) {
       setInstIntent({ openCreate: true, ts: Date.now() });
+    }
+    if (tab === "promotions" && options.semesterId) {
+      setPromotionsIntent({ ...options, ts: Date.now() });
     }
     setActiveTab(tab);
     setHeaderSearch("");
@@ -309,6 +320,7 @@ export default function AdminDashboard({
               intent={instIntent}
               searchFilter={headerSearch}
               onDataChanged={fetchStats}
+              onPromoteSemester={(payload) => handleNavigate("promotions", payload)}
             />
           )}
           {activeTab === "users" && (
@@ -324,6 +336,13 @@ export default function AdminDashboard({
               user={user}
               intent={coursesIntent}
               externalSearch={headerSearch}
+              onDataChanged={fetchStats}
+            />
+          )}
+          {activeTab === "promotions" && (
+            <BatchPromotionPanel
+              user={user}
+              intent={promotionsIntent}
               onDataChanged={fetchStats}
             />
           )}

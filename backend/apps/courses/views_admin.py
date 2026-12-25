@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from apps.accounts.permissions import IsAdminUser
 from apps.courses.models import Course, Enrollment
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.contrib.auth import get_user_model
 from .serializers_admin import (
     CourseAdminListSerializer,
@@ -37,10 +37,13 @@ class AdminCourseViewSet(viewsets.ModelViewSet):
         else:
             queryset = queryset.prefetch_related(
                 "course_instructors__instructor",
-                "enrollments__student"
+                Prefetch(
+                    "enrollments",
+                    queryset=Enrollment.objects.filter(is_active=True).select_related("student"),
+                ),
             )
         queryset = queryset.annotate(
-            enrollment_count=Count("enrollments", distinct=True)
+            enrollment_count=Count("enrollments", filter=Q(enrollments__is_active=True), distinct=True)
         ).order_by("name")
         queryset = scope_for_admin(self.request.user, queryset)
 
@@ -103,6 +106,8 @@ class AdminEnrollmentViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = Enrollment.objects.select_related("student", "course").all()
+        if self.request.query_params.get("include_archived") != "true":
+            queryset = queryset.filter(is_active=True)
         queryset = scope_for_admin(
             self.request.user, 
             queryset,
@@ -145,28 +150,43 @@ class AdminEnrollmentViewSet(viewsets.ModelViewSet):
             return Response({"error": "No valid eligible students found for this assignment."}, status=status.HTTP_400_BAD_REQUEST)
 
         valid_student_ids = [s.id for s in valid_students]
-        already_enrolled_ids = set(
-            Enrollment.objects.filter(course=course, student_id__in=valid_student_ids).values_list("student_id", flat=True)
-        )
+        existing_enrollments = {
+            e.student_id: e
+            for e in Enrollment.objects.filter(course=course, student_id__in=valid_student_ids)
+        }
 
-        to_create = [
-            Enrollment(course=course, student=student)
-            for student in valid_students
-            if student.id not in already_enrolled_ids
-        ]
+        to_create = []
+        to_reactivate = []
+        already_active_count = 0
+        for student in valid_students:
+            existing_e = existing_enrollments.get(student.id)
+            if existing_e is None:
+                to_create.append(Enrollment(course=course, student=student, is_active=True))
+            elif not existing_e.is_active:
+                existing_e.is_active = True
+                existing_e.archived_at = None
+                existing_e.archived_by_promotion = None
+                to_reactivate.append(existing_e)
+            else:
+                already_active_count += 1
 
         if to_create:
             Enrollment.objects.bulk_create(to_create)
+        if to_reactivate:
+            Enrollment.objects.bulk_update(
+                to_reactivate, ["is_active", "archived_at", "archived_by_promotion"]
+            )
 
+        enrolled_total = len(to_create) + len(to_reactivate)
         return Response({
             "success": True,
-            "enrolled_count": len(to_create),
-            "already_enrolled_count": len(already_enrolled_ids),
+            "enrolled_count": enrolled_total,
+            "already_enrolled_count": already_active_count,
             "total_requested": len(student_ids),
             "course_id": course.id,
             "course_name": course.name,
-            "message": f"Successfully assigned {len(to_create)} student(s) to {course.name}. ({len(already_enrolled_ids)} already assigned)."
-        }, status=status.HTTP_201_CREATED if to_create else status.HTTP_200_OK)
+            "message": f"Successfully assigned {enrolled_total} student(s) to {course.name}. ({already_active_count} already assigned)."
+        }, status=status.HTTP_201_CREATED if enrolled_total else status.HTTP_200_OK)
 
 
 class AdminCourseLinkViewSet(viewsets.ModelViewSet):

@@ -64,7 +64,9 @@ class AttendanceOverrideView(views.APIView):
         )
         enrollments_by_student = {
             e.student_id: e
-            for e in Enrollment.objects.filter(course=session.course, student_id__in=valid_student_ids)
+            for e in Enrollment.objects.filter(
+                course=session.course, student_id__in=valid_student_ids, is_active=True
+            )
         }
 
         results = {"success": [], "errors": []}
